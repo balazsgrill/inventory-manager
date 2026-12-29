@@ -1,0 +1,202 @@
+name: Rolling Latest Build & Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  containers:
+    name: Multi-Arch Container (${{ matrix.component }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - component: mcp
+            context: ./mcp
+            image_name: inventory-manager-mcp
+          - component: pwa
+            context: ./pwa
+            image_name: inventory-manager-pwa
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute lowercase GHCR image name
+        id: meta_name
+        run: |
+          OWNER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          SHORT_SHA="$(echo "${{ github.sha }}" | cut -c1-7)"
+          echo "image=ghcr.io/${OWNER}/${{ matrix.image_name }}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push tags
+        id: tags
+        run: |
+          IMG="${{ steps.meta_name.outputs.image }}"
+          SHA_TAG="sha-${{ steps.meta_name.outputs.short_sha }}"
+          TAGS="${IMG}:latest,${IMG}:${SHA_TAG}"
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAGS="${TAGS},${IMG}:${{ github.ref_name }}"
+          fi
+          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+          cache-from: type=gha,scope=${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+
+  artifacts:
+    name: Build Binaries & Release Archives
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: mcp/go.mod
+          cache-dependency-path: mcp/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: pwa/package-lock.json
+
+      - name: Cross-compile static Go MCP binaries
+        working-directory: mcp
+        run: |
+          mkdir -p "${{ github.workspace }}/release-assets"
+          for target in "linux/amd64" "linux/arm64" "darwin/amd64" "darwin/arm64" "windows/amd64"; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            EXT=""
+            if [ "${GOOS}" = "windows" ]; then EXT=".exe"; fi
+            OUT="${{ github.workspace }}/release-assets/inventory-mcp-${GOOS}-${GOARCH}${EXT}"
+            echo "Building ${OUT} ..."
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
+              go build -trimpath -ldflags="-s -w" -o "${OUT}" ./cmd/inventory-mcp
+          done
+
+      - name: Build PWA static bundle archive
+        working-directory: pwa
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          tar -czf "${{ github.workspace }}/release-assets/inventory-pwa-dist.tar.gz" -C dist .
+
+      - name: Package Antigravity plugin and shared-DB SQL archives
+        run: |
+          tar -czf release-assets/inventory-manager-plugin.tar.gz -C plugin inventory-manager
+          tar -czf release-assets/inventory-db-sql.tar.gz \
+            db/init/001_schema.sql \
+            db/init/002_views.sql \
+            db/init/003_functions.sql \
+            db/deploy/grants_existing_db.sql \
+            db/tests/test_db.sql
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets/
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [containers, artifacts]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets/
+
+      - name: Create or update rolling latest / versioned release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          OWNER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          SHORT_SHA="$(echo "${{ github.sha }}" | cut -c1-7)"
+          BUILD_TIME="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${{ github.ref_name }}"
+            if gh release view "${TAG}" >/dev/null 2>&1; then
+              gh release upload "${TAG}" release-assets/* --clobber
+            else
+              gh release create "${TAG}" release-assets/* \
+                --title "${TAG}" \
+                --generate-notes
+            fi
+          else
+            TAG="latest"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -fa "${TAG}" -m "Rolling latest (${SHORT_SHA})"
+            git push origin "refs/tags/${TAG}" --force
+
+            cat > release-notes.md <<EOF
+          Rolling build from \`main\` commit \`${{ github.sha }}\` (${BUILD_TIME}).
+
+          ### Container Images (multi-arch \`linux/amd64\`, \`linux/arm64\`)
+          \`\`\`bash
+          docker pull ghcr.io/${OWNER}/inventory-manager-mcp:latest
+          docker pull ghcr.io/${OWNER}/inventory-manager-pwa:latest
+          \`\`\`
+          Pinned commit tags: \`sha-${SHORT_SHA}\`
+
+          ### Release Assets
+          - \`inventory-mcp-{linux,darwin,windows}-{amd64,arm64}\` — single static Go MCP server binary
+          - \`inventory-pwa-dist.tar.gz\` — prebuilt PWA static bundle
+          - \`inventory-manager-plugin.tar.gz\` — Antigravity plugin (skills, rules, logo, config)
+          - \`inventory-db-sql.tar.gz\` — schema, views, RPCs, shared-DB grants script, and rollback SQL tests
+          - \`SHA256SUMS.txt\` — SHA-256 checksums for all attached files
+          EOF
+
+            if gh release view "${TAG}" >/dev/null 2>&1; then
+              gh release edit "${TAG}" --title "Rolling Latest" --notes-file release-notes.md --latest
+              gh release upload "${TAG}" release-assets/* --clobber
+            else
+              gh release create "${TAG}" release-assets/* \
+                --title "Rolling Latest" \
+                --notes-file release-notes.md \
+                --latest
+            fi
+          fi

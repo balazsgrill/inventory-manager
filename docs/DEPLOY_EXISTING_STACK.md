@@ -9,6 +9,8 @@ This guide walks through deploying Inventory Manager onto a **shared** PostgreSQ
 - **No role collisions:** Core schema scripts (`001_schema.sql`, `002_views.sql`, `003_functions.sql`) do **not** create or modify PostgreSQL roles. Grants are applied separately via the parameterized script [`db/deploy/grants_existing_db.sql`](../db/deploy/grants_existing_db.sql).
 - **Clean removal:** Uninstalling removes only the `inventory` schema without touching anything else in the database.
 
+> **Pre-built images & archives:** Pushing to `main` automatically publishes multi-arch (`linux/amd64`, `linux/arm64`) images to GHCR (`ghcr.io/<owner>/inventory-manager-mcp:latest` and `ghcr.io/<owner>/inventory-manager-pwa:latest`) plus the rolling `latest` GitHub Release containing `inventory-db-sql.tar.gz`, `inventory-pwa-dist.tar.gz`, `inventory-manager-plugin.tar.gz`, static `inventory-mcp` binaries, and `SHA256SUMS.txt`. You can skip local Docker builds if pulling from GHCR.
+
 ---
 
 ## Step 1: Deploy Schema to Your Existing PostgreSQL Database
@@ -176,17 +178,22 @@ The MCP server (`mcp/`) compiles to a single static Go binary in a `FROM scratch
 
 ## Step 5: Connect the Antigravity Plugin
 
-Run [`scripts/install-plugin.sh`](../scripts/install-plugin.sh) pointing at your deployed MCP URL:
+The plugin uses Antigravity MCP `variables` (`INVENTORY_MCP_URL` and `MCP_AUTH_TOKEN`), so you can install the unmodified bundle (from the repo or the rolling `inventory-manager-plugin.tar.gz` release asset) and configure your endpoint in the UI — values are stored separately from the plugin directory and survive updates:
 
 ```bash
-INVENTORY_MCP_URL=https://inventory-mcp.example.com/mcp \
-MCP_AUTH_TOKEN="<same-mcp-auth-token>" \
+# Install unmodified plugin (either command)
+agy plugin install ./plugin/inventory-manager
+# or:
 ./scripts/install-plugin.sh
 ```
 
-The installer writes a thin Streamable HTTP `mcp_config.json` to `~/.gemini/config/plugins/inventory-manager/` — no local runtime or database credentials needed on client machines.
+Then open **Plugins** in Antigravity (or `/plugin` in CLI), fill in:
+- **`INVENTORY_MCP_URL`**: `https://inventory-mcp.example.com/mcp`
+- **`MCP_AUTH_TOKEN`**: `<same-mcp-auth-token>` *(ignored if server auth is disabled)*
 
-*(For optional local stdio mode without HTTP, pass `MCP_MODE=local` along with `INVENTORY_API_URL`, optional `INVENTORY_API_SCHEMA`, and `INVENTORY_API_TOKEN`.)*
+and enable the plugin.
+
+*(Alternatively, pre-bake explicit values with `INVENTORY_MCP_URL=... MCP_AUTH_TOKEN=... ./scripts/install-plugin.sh`, or use optional local stdio mode with `MCP_MODE=local`.)*
 
 ---
 

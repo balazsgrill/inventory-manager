@@ -4,8 +4,8 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLUGIN_SRC="${REPO_ROOT}/plugin/inventory-manager"
 PLUGIN_DEST="${PLUGIN_DEST:-${HOME}/.gemini/config/plugins/inventory-manager}"
-MCP_MODE="${MCP_MODE:-http}" # 'http' (deployed Streamable HTTP, default) or 'local' (compile Go binary for stdio)
-INVENTORY_MCP_URL="${INVENTORY_MCP_URL:-http://localhost:8090/mcp}"
+MCP_MODE="${MCP_MODE:-http}" # 'http' (Streamable HTTP, default) or 'local' (compile Go binary for stdio)
+INVENTORY_MCP_URL="${INVENTORY_MCP_URL:-}"
 MCP_AUTH_TOKEN="${MCP_AUTH_TOKEN:-}"
 INVENTORY_API_URL="${INVENTORY_API_URL:-http://localhost:3000}"
 INVENTORY_API_SCHEMA="${INVENTORY_API_SCHEMA:-}"
@@ -41,7 +41,7 @@ if os.environ.get("INVENTORY_API_TOKEN"):
     env["INVENTORY_API_TOKEN"] = os.environ["INVENTORY_API_TOKEN"]
 cfg = {
     "mcpServers": {
-        "inventory-manager": {
+        "inv": {
             "command": os.environ["BIN_PATH"],
             "args": ["-transport", "stdio"],
             "env": env,
@@ -54,7 +54,7 @@ with open(os.environ["DEST_CONFIG"], "w") as f:
 '
   echo "Configured local stdio binary: ${BIN_PATH}"
   echo "API URL: ${INVENTORY_API_URL}"
-else
+elif [ -n "${INVENTORY_MCP_URL}" ]; then
   INVENTORY_MCP_URL="${INVENTORY_MCP_URL}" \
   MCP_AUTH_TOKEN="${MCP_AUTH_TOKEN}" \
   DEST_CONFIG="${PLUGIN_DEST}/mcp_config.json" \
@@ -64,15 +64,19 @@ server = {"url": os.environ["INVENTORY_MCP_URL"]}
 token = os.environ.get("MCP_AUTH_TOKEN", "").strip()
 if token:
     server["headers"] = {"Authorization": f"Bearer {token}"}
-cfg = {"mcpServers": {"inventory-manager": server}}
+cfg = {"mcpServers": {"inv": server}}
 with open(os.environ["DEST_CONFIG"], "w") as f:
     json.dump(cfg, f, indent=2)
     f.write("\n")
 '
-  echo "Configured remote Streamable HTTP endpoint: ${INVENTORY_MCP_URL}"
+  echo "Configured explicit Streamable HTTP endpoint: ${INVENTORY_MCP_URL}"
   if [ -n "${MCP_AUTH_TOKEN}" ]; then
     echo "Bearer auth header: (configured)"
   fi
+else
+  cp "${PLUGIN_SRC}/mcp_config.json" "${PLUGIN_DEST}/mcp_config.json"
+  echo "Installed with configurable MCP variables (INVENTORY_MCP_URL, MCP_AUTH_TOKEN)."
+  echo "Open [Inventory Manager](customization://inventory-manager) (or /plugin) to enter your URL & token and enable it."
 fi
 
 echo "Manage/toggle in Antigravity: [Inventory Manager](customization://inventory-manager)"

@@ -52,6 +52,17 @@ docker compose up -d --build
 
 The database initializes cleanly **empty** with the schema, views, and RPCs — no sample data or fixed taxonomy is seeded. As you add items through the PWA or via natural-language agent instructions, the MCP agent creates and evolves categories, locations, tags, and attributes organically.
 
+## Pre-Built Images & Rolling `latest` Release
+
+Every push to `main` runs GitHub Actions CI ([ci.yml](.github/workflows/ci.yml)) and updates the rolling `latest` release ([release-latest.yml](.github/workflows/release-latest.yml)):
+
+- **Multi-arch GHCR images** (`linux/amd64`, `linux/arm64`):
+  - `ghcr.io/<owner>/inventory-manager-mcp:latest` (and `:sha-<short7>`)
+  - `ghcr.io/<owner>/inventory-manager-pwa:latest` (and `:sha-<short7>`)
+- **Rolling GitHub Release `latest` assets:** static Go `inventory-mcp` binaries (`linux`/`darwin`/`windows`), `inventory-pwa-dist.tar.gz`, `inventory-manager-plugin.tar.gz`, `inventory-db-sql.tar.gz`, and `SHA256SUMS.txt`.
+
+Versioned git tags (`v*`) also publish dedicated releases and matching container tags.
+
 ## Deploying on an Existing PostgreSQL + PostgREST + Nomad Stack
 
 Inventory Manager is designed to share an existing PostgreSQL database cleanly: all tables, views, and RPCs live strictly inside the `inventory` schema, role creation is isolated from core SQL scripts, and both the PWA and MCP server support multi-schema PostgREST profile headers (`Accept-Profile` / `Content-Profile`).
@@ -66,11 +77,14 @@ See **[docs/DEPLOY_EXISTING_STACK.md](docs/DEPLOY_EXISTING_STACK.md)** for the f
 
 ## Installing the Antigravity Plugin
 
-```bash
-# Default: connects to deployed Streamable HTTP endpoint (http://localhost:8090/mcp)
-./scripts/install-plugin.sh
+The plugin uses Antigravity MCP `variables` (`INVENTORY_MCP_URL`, `MCP_AUTH_TOKEN`), so you install it unmodified and enter your endpoint URL/token in the Antigravity **Plugins** UI (or `/plugin`) — your settings persist across plugin updates:
 
-# Or against a remote Nomad deployment with Bearer auth:
+```bash
+# Default: install with configurable INVENTORY_MCP_URL & MCP_AUTH_TOKEN prompts
+agy plugin install ./plugin/inventory-manager
+# (or: ./scripts/install-plugin.sh)
+
+# Optional: pre-bake an explicit URL & token into the installed mcp_config.json
 INVENTORY_MCP_URL=https://inventory-mcp.example.com/mcp MCP_AUTH_TOKEN="<token>" ./scripts/install-plugin.sh
 
 # Optional local stdio mode (compiles single Go binary mcp/bin/inventory-mcp):

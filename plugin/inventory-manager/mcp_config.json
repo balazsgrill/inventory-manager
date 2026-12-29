@@ -1,7 +1,22 @@
 {
   "mcpServers": {
-    "inventory-manager": {
-      "url": "http://localhost:8090/mcp"
+    "inv": {
+      "url": "${INVENTORY_MCP_URL}",
+      "headers": {
+        "Authorization": "Bearer ${MCP_AUTH_TOKEN}"
+      },
+      "variables": [
+        {
+          "name": "INVENTORY_MCP_URL",
+          "title": "Inventory MCP Endpoint URL",
+          "description": "Streamable HTTP URL of your deployed inventory-mcp server (e.g. https://inventory-mcp.example.com/mcp or http://localhost:8090/mcp)."
+        },
+        {
+          "name": "MCP_AUTH_TOKEN",
+          "title": "MCP Bearer Token",
+          "description": "Bearer token matching MCP_AUTH_TOKEN on your inventory-mcp server (ignored if server auth is disabled)."
+        }
+      ]
     }
   }
 }

@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  db-and-mcp:
+    name: PostgreSQL + PostgREST + Go MCP
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: mcp/go.mod
+          cache-dependency-path: mcp/go.sum
+
+      - name: Start PostgreSQL 16 and PostgREST v12
+        run: |
+          docker network create inv-net
+          docker run -d --name inv-db --network inv-net \
+            -e POSTGRES_DB=inventory \
+            -e POSTGRES_USER=inventory_admin \
+            -e POSTGRES_PASSWORD=inventory_pass \
+            -v "${{ github.workspace }}/db/init:/docker-entrypoint-initdb.d:ro" \
+            -p 5432:5432 \
+            postgres:16-alpine
+
+          for i in $(seq 1 30); do
+            if docker exec inv-db pg_isready -U inventory_admin -d inventory >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          docker run -d --name inv-pgrst --network inv-net \
+            -e PGRST_DB_URI="postgres://authenticator:authenticator_pass@inv-db:5432/inventory" \
+            -e PGRST_DB_SCHEMAS=inventory \
+            -e PGRST_DB_EXTRA_SEARCH_PATH=public,extensions \
+            -e PGRST_DB_ANON_ROLE=inventory_anon \
+            -p 3000:3000 \
+            postgrest/postgrest:v12.2.3
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:3000/v_part_stock_summary >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+      - name: Run self-contained SQL test suite
+        run: |
+          docker exec -i inv-db psql -U inventory_admin -d inventory -v ON_ERROR_STOP=1 < db/tests/test_db.sql
+
+      - name: Verify shared-DB grants script
+        run: |
+          docker exec -i inv-db psql -U inventory_admin -d inventory -v ON_ERROR_STOP=1 \
+            -v pgrst_role=inventory_anon -v authenticator_role=authenticator \
+            -f /dev/stdin < db/deploy/grants_existing_db.sql
+
+      - name: Vet, build, and integration-test Go MCP server
+        working-directory: mcp
+        env:
+          INVENTORY_API_URL: http://localhost:3000
+          INVENTORY_API_SCHEMA: inventory
+        run: |
+          go vet ./...
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/inventory-mcp ./cmd/inventory-mcp
+          go test -v ./...
+
+  pwa:
+    name: PWA Typecheck & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: pwa/package-lock.json
+
+      - name: Install, typecheck, and build PWA
+        working-directory: pwa
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          test -f dist/manifest.webmanifest
+          test -f dist/sw.js
+
+  plugin-and-docker:
+    name: Plugin Validation & Docker Builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate Antigravity plugin manifest and skills
+        run: |
+          python3 - <<'PY'
+          import json, os
+          base = "plugin/inventory-manager"
+          pj = json.load(open(f"{base}/plugin.json"))
+          allowed = {
+              "name", "displayName", "description", "version", "author",
+              "homepage", "repository", "logo", "suggestedPrompts", "disabled",
+          }
+          extra = set(pj) - allowed
+          assert not extra, f"Disallowed plugin.json keys: {extra}"
+          assert os.path.exists(f"{base}/{pj['logo']}"), f"Missing logo: {pj['logo']}"
+          assert len(pj.get("suggestedPrompts", [])) == 3, "Expected 3 suggestedPrompts"
+          mc = json.load(open(f"{base}/mcp_config.json"))
+          assert "inv" in mc.get("mcpServers", {}), "Missing inv MCP server"
+          skills = os.listdir(f"{base}/skills")
+          assert len(skills) >= 4, "Expected at least 4 skills"
+          for s in skills:
+              txt = open(f"{base}/skills/{s}/SKILL.md").read()
+              assert txt.startswith(f"---\nname: {s}\n"), f"Invalid frontmatter in {s}"
+          print("Plugin validation OK:", pj["name"], skills)
+          PY
+
+      - name: Build MCP scratch container image
+        run: docker build -t inventory-manager-mcp:ci ./mcp
+
+      - name: Build PWA nginx container image
+        run: docker build -t inventory-manager-pwa:ci ./pwa
