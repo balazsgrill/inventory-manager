@@ -1,0 +1,12 @@
+{
+  "name": "inventory-manager",
+  "displayName": "Inventory Manager",
+  "description": "Generic PostgreSQL + PostgREST inventory management system for AI agents: check on-hand stock and replacements before designing, categorize parts, receive/move stock from natural language, build composite BOM assemblies, and track supply orders.",
+  "version": "0.1.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "I bought 10pcs of MCP23027, and put them in the box A1",
+    "I built one V4 relay board",
+    "Check what 5V relays, NPN transistors, and 10k resistors we have in stock before I finalize this schematic"
+  ]
+}

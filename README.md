@@ -1,0 +1,128 @@
+# Generic Inventory Management System
+
+A simple, generic, self-hosted inventory management system built on **PostgreSQL 16** + **PostgREST v12**, with two first-class clients:
+
+1. **Human PWA Frontend** (`pwa/`): Installable, responsive React + TypeScript + Tailwind CSS Progressive Web App served over nginx with PostgREST API proxying.
+2. **AI Agent MCP Server & Antigravity Plugin** (`mcp/`, `plugin/inventory-manager/`): Comprehensive stdio MCP server with 26 tools, 4 workflow prompts, `inventory://overview` resource, 4 skills, and always-on rules.
+
+```
+┌──────────────────┐     ┌───────────────────────┐
+│   Human (PWA)    │     │  AI Agent (MCP / AGY) │
+│ React + Vite PWA │     │  TypeScript MCP stdio │
+└────────┬─────────┘     └───────────┬───────────┘
+         │ /api (nginx proxy)        │ HTTP JSON
+         └─────────────┬─────────────┘
+                       ▼
+           ┌───────────────────────┐
+           │   PostgREST v12.2.3   │
+           │     (port 3000)       │
+           └───────────┬───────────┘
+                       ▼
+           ┌───────────────────────┐
+           │    PostgreSQL 16      │
+           │  schema: inventory    │
+           │  views + atomic RPCs  │
+           └───────────────────────┘
+```
+
+## Features
+
+- **Parts catalog** with unique code, name, description, unit, min-stock threshold, tags, flexible JSONB attributes, and hierarchical categorization.
+- **Composite parts & BOMs** with cycle detection, direct & replacement-aware readiness checks, dry-run previews, and atomic consumption + production (no double-allocation of shared parts/replacements).
+- **Replacements / substitutes** supporting both bidirectional and one-way rules, priorities, and live effective-stock rollups.
+- **Hierarchical locations & stock** (warehouse -> room -> shelf -> box -> bin) with subtree stock queries (`ancestor_ids`) and an append-only `stock_movements` audit log.
+- **Optional suppliers, external links & supply orders** with datasheet/vendor URLs, SKUs, pricing, MOQ, lead times, and partial/full receiving straight into stock.
+- **Fuzzy typo detection** via PostgreSQL `pg_trgm` (`search_parts_ranked`) so agents catch near-matches like `MCP23027` vs `MCP23017-E/SP`.
+
+## Quick Start
+
+```bash
+cp .env.example .env   # optional: customize ports/passwords
+docker compose up -d --build
+```
+
+- **PWA Frontend:** http://localhost:8080
+- **PostgREST API:** http://localhost:3000 (OpenAPI spec at root)
+- **PostgreSQL:** `localhost:5432` (db: `inventory`, user: `inventory_admin`)
+
+The database initializes cleanly **empty** with the schema, views, and RPCs — no sample data or fixed taxonomy is seeded. As you add items through the PWA or via natural-language agent instructions, the MCP agent creates and evolves categories, locations, tags, and attributes organically.
+
+## Deploying on an Existing PostgreSQL + PostgREST + Nomad Stack
+
+Inventory Manager is designed to share an existing PostgreSQL database cleanly: all tables, views, and RPCs live strictly inside the `inventory` schema, role creation is isolated from core SQL scripts, and both the PWA and MCP server support multi-schema PostgREST profile headers (`Accept-Profile` / `Content-Profile`).
+
+See **[docs/DEPLOY_EXISTING_STACK.md](docs/DEPLOY_EXISTING_STACK.md)** for the full step-by-step guide covering:
+- Applying `001_schema.sql`, `002_views.sql`, and `003_functions.sql` to a shared database
+- Parameterized schema-scoped grants via [db/deploy/grants_existing_db.sql](db/deploy/grants_existing_db.sql) (single-role or split read-only anon + JWT read/write)
+- Reusing a shared multi-schema PostgREST (`INVENTORY_API_SCHEMA=inventory`) **or** running a dedicated PostgREST Nomad job ([deploy/nomad/inventory-postgrest.nomad.hcl](deploy/nomad/inventory-postgrest.nomad.hcl))
+- Deploying the PWA with configurable `POSTGREST_UPSTREAM` on Nomad ([deploy/nomad/inventory-pwa.nomad.hcl](deploy/nomad/inventory-pwa.nomad.hcl))
+- Connecting the Antigravity plugin with `INVENTORY_API_URL`, `INVENTORY_API_SCHEMA`, and `INVENTORY_API_TOKEN`
+
+## Installing the Antigravity Plugin
+
+```bash
+./scripts/install-plugin.sh
+```
+
+This builds `mcp/`, installs `plugin/inventory-manager` to `~/.gemini/config/plugins/inventory-manager`, and wires `mcp_config.json` to your local `node` + `mcp/dist/index.js` pointing at `http://localhost:3000`.
+
+### Example Prompts
+
+- *"Check what 5V relays, NPN transistors, and 10k resistors we have in stock before I finalize this schematic"*
+- *"I bought 10pcs of MCP23027, and put them in the box A1"*
+- *"I built one V4 relay board"*
+- *"How many V4 relay boards can we build right now with and without replacements?"*
+- *"Receive 10x SRD-05VDC-SL-C from order PO-2026-001 into Box B2"*
+
+## Running Verification Tests
+
+```bash
+# 1. SQL schema, cycle prevention, replacement & build RPC tests (runs in ROLLBACK tx)
+docker compose exec -T db psql -U inventory_admin -d inventory -v ON_ERROR_STOP=1 < db/tests/test_db.sql
+
+# 2. MCP server typecheck, build & live stdio integration tests
+cd mcp && npm install && npm run typecheck && npm run build && npm test
+
+# 3. PWA typecheck & production build
+cd pwa && npm install && npm run typecheck && npm run build
+```
+
+## Repository Structure
+
+```text
+inventory-manager/
+├── docker-compose.yml        # PostgreSQL 16 + PostgREST v12 + PWA (nginx)
+├── .env.example
+├── db/
+│   ├── init/
+│   │   ├── 000_roles.sql     # Local Docker Compose roles only
+│   │   ├── 001_schema.sql    # Tables, indexes, cycle-prevention triggers
+│   │   ├── 002_views.sql     # Recursive trees, replacement expansion, summaries
+│   │   ├── 003_functions.sql # Transactional RPCs
+│   │   └── 004_grants.sql    # Local Docker Compose grants only
+│   ├── deploy/
+│   │   └── grants_existing_db.sql # Parameterized grants for shared PostgreSQL
+│   └── tests/test_db.sql     # Self-contained rollback SQL test suite
+├── mcp/                      # TypeScript MCP server (@modelcontextprotocol/sdk)
+│   ├── src/
+│   │   ├── client.ts         # PostgREST client & smart name/code/fuzzy resolvers
+│   │   ├── tools/            # discovery, catalog, stock, bom, supply
+│   │   ├── prompts.ts        # 4 MCP workflow prompts
+│   │   ├── resources.ts      # inventory://overview resource
+│   │   └── index.ts          # Stdio server entrypoint
+│   └── tests/integration.test.ts
+├── pwa/                      # Vite + React + TypeScript + Tailwind v4 PWA
+│   ├── Dockerfile & nginx.conf
+│   └── src/
+│       ├── lib/postgrest.ts
+│       ├── components/
+│       └── pages/
+├── plugin/inventory-manager/ # Antigravity plugin (plugin.json, skills, rules, logo)
+└── scripts/install-plugin.sh
+```
+
+> **Security Note:** The default local configuration runs PostgREST with an anonymous role (`inventory_anon`) for zero-friction local development. Before exposing this service on a shared network, configure `PGRST_JWT_SECRET`, tighten grants, and set a Bearer token in the PWA **Settings** page and MCP `INVENTORY_API_TOKEN`.
+
+## License
+
+This project is licensed under the MIT License — see [LICENSE](LICENSE) for details.

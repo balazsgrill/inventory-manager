@@ -1,0 +1,49 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-inventory}
+      POSTGRES_USER: ${POSTGRES_USER:-inventory_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-inventory_pass}
+      PGRST_AUTHENTICATOR_PASSWORD: ${PGRST_AUTHENTICATOR_PASSWORD:-authenticator_pass}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-inventory_admin} -d ${POSTGRES_DB:-inventory}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  postgrest:
+    image: postgrest/postgrest:v12.2.3
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${PGRST_AUTHENTICATOR_PASSWORD:-authenticator_pass}@db:5432/${POSTGRES_DB:-inventory}
+      PGRST_DB_SCHEMAS: inventory
+      PGRST_DB_EXTRA_SEARCH_PATH: public
+      PGRST_DB_ANON_ROLE: inventory_anon
+      PGRST_OPENAPI_SERVER_PROXY_URI: http://localhost:${POSTGREST_PORT:-3000}
+      PGRST_SERVER_PORT: 3000
+    ports:
+      - "${POSTGREST_PORT:-3000}:3000"
+
+  pwa:
+    build:
+      context: ./pwa
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - postgrest
+    ports:
+      - "${PWA_PORT:-8080}:80"
+
+volumes:
+  pgdata:
