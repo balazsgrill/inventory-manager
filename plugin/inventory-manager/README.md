@@ -1,31 +1,41 @@
 # Inventory Manager — Antigravity Plugin
 
-Packages the `inventory-manager` MCP server, 4 workflow skills, always-on sourcing/safety rules, and curated sample prompts into a single installable Antigravity plugin.
+Packages the `inventory-manager` MCP server configuration, 4 workflow skills, always-on sourcing/safety rules, and curated sample prompts into a single installable Antigravity plugin.
 
 ## Installation
 
-From the repository root:
+### Remote / Deployed Mode (Default — Recommended)
+
+Point the plugin at your deployed Go `inventory-mcp` Streamable HTTP endpoint (Docker Compose or Nomad):
+
+```bash
+INVENTORY_MCP_URL=https://inventory-mcp.example.com/mcp \
+MCP_AUTH_TOKEN="<optional-bearer-token>" \
+./scripts/install-plugin.sh
+```
+
+For local Docker Compose (`http://localhost:8090/mcp`), simply run:
 
 ```bash
 ./scripts/install-plugin.sh
 ```
 
-By default, the script:
-1. Builds `mcp/` (`npm run build`).
-2. Copies this plugin to `~/.gemini/config/plugins/inventory-manager`.
-3. Configures `mcp_config.json` with the absolute `node` binary, `<repo>/mcp/dist/index.js`, and `INVENTORY_API_URL` (default `http://localhost:3000`).
+### Local Stdio Mode (Optional)
 
-Override target location or API URL via env vars:
+If you prefer running the single Go binary locally without HTTP:
 
 ```bash
-PLUGIN_DEST=/path/to/plugins/inventory-manager INVENTORY_API_URL=http://localhost:3000 ./scripts/install-plugin.sh
+MCP_MODE=local \
+INVENTORY_API_URL=http://localhost:3000 \
+INVENTORY_API_SCHEMA=inventory \
+./scripts/install-plugin.sh
 ```
 
 ## Included Skills
 
 | Skill | Purpose |
 | --- | --- |
-| `inventory-stock-intake` | Natural-language buying, restocking, moving, recounting, typo checks, and categorization |
+| `inventory-stock-intake` | Natural-language buying, restocking, moving, recounting, typo checks, and organic categorization |
 | `inventory-composite-build` | BOM authoring, readiness checks, replacement-aware dry-runs, and atomic builds |
 | `inventory-design-sourcing` | Check on-hand stock & valid replacements before designing or buying |
 | `inventory-catalog-curation` | Categories, tags, attributes, replacement rules, links/suppliers, and supply orders |

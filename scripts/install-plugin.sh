@@ -4,19 +4,14 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLUGIN_SRC="${REPO_ROOT}/plugin/inventory-manager"
 PLUGIN_DEST="${PLUGIN_DEST:-${HOME}/.gemini/config/plugins/inventory-manager}"
+MCP_MODE="${MCP_MODE:-http}" # 'http' (deployed Streamable HTTP, default) or 'local' (compile Go binary for stdio)
+INVENTORY_MCP_URL="${INVENTORY_MCP_URL:-http://localhost:8090/mcp}"
+MCP_AUTH_TOKEN="${MCP_AUTH_TOKEN:-}"
 INVENTORY_API_URL="${INVENTORY_API_URL:-http://localhost:3000}"
 INVENTORY_API_SCHEMA="${INVENTORY_API_SCHEMA:-}"
 INVENTORY_API_TOKEN="${INVENTORY_API_TOKEN:-}"
-NODE_BIN="$(command -v node)"
 
-echo "Building MCP server in ${REPO_ROOT}/mcp ..."
-cd "${REPO_ROOT}/mcp"
-if [ ! -d node_modules ]; then
-  npm install
-fi
-npm run build
-
-echo "Installing plugin to ${PLUGIN_DEST} ..."
+echo "Installing plugin to ${PLUGIN_DEST} (mode=${MCP_MODE}) ..."
 mkdir -p "${PLUGIN_DEST}"
 rm -rf "${PLUGIN_DEST}/assets" "${PLUGIN_DEST}/rules" "${PLUGIN_DEST}/skills"
 cp "${PLUGIN_SRC}/plugin.json" "${PLUGIN_DEST}/plugin.json"
@@ -25,36 +20,59 @@ cp -R "${PLUGIN_SRC}/assets" "${PLUGIN_DEST}/assets"
 cp -R "${PLUGIN_SRC}/rules" "${PLUGIN_DEST}/rules"
 cp -R "${PLUGIN_SRC}/skills" "${PLUGIN_DEST}/skills"
 
-NODE_BIN="${NODE_BIN}" \
-SERVER_ENTRY="${REPO_ROOT}/mcp/dist/index.js" \
-INVENTORY_API_URL="${INVENTORY_API_URL}" \
-INVENTORY_API_SCHEMA="${INVENTORY_API_SCHEMA}" \
-INVENTORY_API_TOKEN="${INVENTORY_API_TOKEN}" \
-DEST_CONFIG="${PLUGIN_DEST}/mcp_config.json" \
-node -e '
-const fs = require("fs");
-const env = { INVENTORY_API_URL: process.env.INVENTORY_API_URL };
-if (process.env.INVENTORY_API_SCHEMA) env.INVENTORY_API_SCHEMA = process.env.INVENTORY_API_SCHEMA;
-if (process.env.INVENTORY_API_TOKEN) env.INVENTORY_API_TOKEN = process.env.INVENTORY_API_TOKEN;
-const cfg = {
-  mcpServers: {
-    "inventory-manager": {
-      command: process.env.NODE_BIN,
-      args: [process.env.SERVER_ENTRY],
-      env,
-    },
-  },
-};
-fs.writeFileSync(process.env.DEST_CONFIG, JSON.stringify(cfg, null, 2) + "\n");
-'
+if [ "${MCP_MODE}" = "local" ]; then
+  BIN_PATH="${REPO_ROOT}/mcp/bin/inventory-mcp"
+  echo "Building single Go MCP binary at ${BIN_PATH} ..."
+  mkdir -p "${REPO_ROOT}/mcp/bin"
+  cd "${REPO_ROOT}/mcp"
+  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${BIN_PATH}" ./cmd/inventory-mcp
 
-echo ""
-echo "Installed Inventory Manager plugin to: ${PLUGIN_DEST}"
-echo "API URL: ${INVENTORY_API_URL}"
-if [ -n "${INVENTORY_API_SCHEMA}" ]; then
-  echo "API Schema/Profile: ${INVENTORY_API_SCHEMA}"
+  BIN_PATH="${BIN_PATH}" \
+  INVENTORY_API_URL="${INVENTORY_API_URL}" \
+  INVENTORY_API_SCHEMA="${INVENTORY_API_SCHEMA}" \
+  INVENTORY_API_TOKEN="${INVENTORY_API_TOKEN}" \
+  DEST_CONFIG="${PLUGIN_DEST}/mcp_config.json" \
+  python3 -c '
+import json, os
+env = {"INVENTORY_API_URL": os.environ["INVENTORY_API_URL"]}
+if os.environ.get("INVENTORY_API_SCHEMA"):
+    env["INVENTORY_API_SCHEMA"] = os.environ["INVENTORY_API_SCHEMA"]
+if os.environ.get("INVENTORY_API_TOKEN"):
+    env["INVENTORY_API_TOKEN"] = os.environ["INVENTORY_API_TOKEN"]
+cfg = {
+    "mcpServers": {
+        "inventory-manager": {
+            "command": os.environ["BIN_PATH"],
+            "args": ["-transport", "stdio"],
+            "env": env,
+        }
+    }
+}
+with open(os.environ["DEST_CONFIG"], "w") as f:
+    json.dump(cfg, f, indent=2)
+    f.write("\n")
+'
+  echo "Configured local stdio binary: ${BIN_PATH}"
+  echo "API URL: ${INVENTORY_API_URL}"
+else
+  INVENTORY_MCP_URL="${INVENTORY_MCP_URL}" \
+  MCP_AUTH_TOKEN="${MCP_AUTH_TOKEN}" \
+  DEST_CONFIG="${PLUGIN_DEST}/mcp_config.json" \
+  python3 -c '
+import json, os
+server = {"url": os.environ["INVENTORY_MCP_URL"]}
+token = os.environ.get("MCP_AUTH_TOKEN", "").strip()
+if token:
+    server["headers"] = {"Authorization": f"Bearer {token}"}
+cfg = {"mcpServers": {"inventory-manager": server}}
+with open(os.environ["DEST_CONFIG"], "w") as f:
+    json.dump(cfg, f, indent=2)
+    f.write("\n")
+'
+  echo "Configured remote Streamable HTTP endpoint: ${INVENTORY_MCP_URL}"
+  if [ -n "${MCP_AUTH_TOKEN}" ]; then
+    echo "Bearer auth header: (configured)"
+  fi
 fi
-if [ -n "${INVENTORY_API_TOKEN}" ]; then
-  echo "API Token: (configured)"
-fi
+
 echo "Manage/toggle in Antigravity: [Inventory Manager](customization://inventory-manager)"

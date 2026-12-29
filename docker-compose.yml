@@ -35,6 +35,24 @@ services:
     ports:
       - "${POSTGREST_PORT:-3000}:3000"
 
+  mcp:
+    build:
+      context: ./mcp
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - postgrest
+    environment:
+      MCP_TRANSPORT: http
+      MCP_LISTEN_ADDR: :8090
+      MCP_ENDPOINT_PATH: /mcp
+      MCP_STATELESS: "true"
+      INVENTORY_API_URL: http://postgrest:3000
+      INVENTORY_API_SCHEMA: inventory
+      INVENTORY_ACTOR: agent
+    ports:
+      - "${MCP_PORT:-8090}:8090"
+
   pwa:
     build:
       context: ./pwa

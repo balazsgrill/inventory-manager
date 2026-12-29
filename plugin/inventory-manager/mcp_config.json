@@ -1,11 +1,7 @@
 {
   "mcpServers": {
     "inventory-manager": {
-      "command": "inventory-mcp",
-      "args": [],
-      "env": {
-        "INVENTORY_API_URL": "http://localhost:3000"
-      }
+      "url": "http://localhost:8090/mcp"
     }
   }
 }

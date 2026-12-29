@@ -147,23 +147,46 @@ Make sure your host serves `/index.html` as the SPA fallback and disables cachin
 
 ---
 
-## Step 4: Connect the Antigravity Plugin / MCP Server
+## Step 4: Deploy the Single-Binary Go MCP Server on Nomad
 
-Run [`scripts/install-plugin.sh`](../scripts/install-plugin.sh) with your deployed API details:
+The MCP server (`mcp/`) compiles to a single static Go binary in a `FROM scratch` container (~10 MB) and serves **Streamable HTTP** at `/mcp` with an unauthenticated `/healthz` check and optional Bearer token auth (`MCP_AUTH_TOKEN`).
+
+1. Build and push the image:
+   ```bash
+   docker build -t ghcr.io/your-org/inventory-manager-mcp:latest ./mcp
+   docker push ghcr.io/your-org/inventory-manager-mcp:latest
+   ```
+2. Store configuration in Nomad Variables:
+   ```bash
+   nomad var put nomad/jobs/inventory-mcp \
+     api_url="http://postgrest.service.consul:3000" \
+     api_schema="inventory" \
+     api_token="<postgrest-jwt-if-enabled>" \
+     mcp_auth_token="$(openssl rand -hex 32)"
+   ```
+   *(Leave `api_schema` empty for Option B dedicated PostgREST; leave `mcp_auth_token` empty only if the endpoint is strictly private to your LAN/VPN.)*
+3. Deploy [`deploy/nomad/inventory-mcp.nomad.hcl`](../deploy/nomad/inventory-mcp.nomad.hcl):
+   ```bash
+   nomad job run deploy/nomad/inventory-mcp.nomad.hcl
+   ```
+
+*(Alternatively, keep PostgREST internal-only on Nomad and expose only `inventory-mcp` and `inventory-pwa` through your ingress.)*
+
+---
+
+## Step 5: Connect the Antigravity Plugin
+
+Run [`scripts/install-plugin.sh`](../scripts/install-plugin.sh) pointing at your deployed MCP URL:
 
 ```bash
-# Shared multi-schema PostgREST (Option A) with JWT auth
-INVENTORY_API_URL=https://postgrest.example.com \
-INVENTORY_API_SCHEMA=inventory \
-INVENTORY_API_TOKEN="<your-jwt-token>" \
-./scripts/install-plugin.sh
-
-# Dedicated PostgREST (Option B) without auth
-INVENTORY_API_URL=https://inventory-api.example.com \
+INVENTORY_MCP_URL=https://inventory-mcp.example.com/mcp \
+MCP_AUTH_TOKEN="<same-mcp-auth-token>" \
 ./scripts/install-plugin.sh
 ```
 
-The installer wires `INVENTORY_API_URL`, optional `INVENTORY_API_SCHEMA`, and optional `INVENTORY_API_TOKEN` directly into `~/.gemini/config/plugins/inventory-manager/mcp_config.json`.
+The installer writes a thin Streamable HTTP `mcp_config.json` to `~/.gemini/config/plugins/inventory-manager/` — no local runtime or database credentials needed on client machines.
+
+*(For optional local stdio mode without HTTP, pass `MCP_MODE=local` along with `INVENTORY_API_URL`, optional `INVENTORY_API_SCHEMA`, and `INVENTORY_API_TOKEN`.)*
 
 ---
 

@@ -3,15 +3,19 @@
 A simple, generic, self-hosted inventory management system built on **PostgreSQL 16** + **PostgREST v12**, with two first-class clients:
 
 1. **Human PWA Frontend** (`pwa/`): Installable, responsive React + TypeScript + Tailwind CSS Progressive Web App served over nginx with PostgREST API proxying.
-2. **AI Agent MCP Server & Antigravity Plugin** (`mcp/`, `plugin/inventory-manager/`): Comprehensive stdio MCP server with 26 tools, 4 workflow prompts, `inventory://overview` resource, 4 skills, and always-on rules.
+2. **AI Agent MCP Server & Antigravity Plugin** (`mcp/`, `plugin/inventory-manager/`): Single static Go binary (`scratch` container) speaking **Streamable HTTP** (`/mcp` + `/healthz`, optional Bearer auth) for zero-hassle Nomad/Docker deployment, with `-transport stdio` available for optional local use. Exposes 26 tools, 4 workflow prompts, `inventory://overview` resource, 4 skills, and always-on rules.
 
 ```
-┌──────────────────┐     ┌───────────────────────┐
-│   Human (PWA)    │     │  AI Agent (MCP / AGY) │
-│ React + Vite PWA │     │  TypeScript MCP stdio │
-└────────┬─────────┘     └───────────┬───────────┘
-         │ /api (nginx proxy)        │ HTTP JSON
-         └─────────────┬─────────────┘
+┌──────────────────┐     ┌───────────────────────────┐
+│   Human (PWA)    │     │     AI Agent (AGY)        │
+│ React + Vite PWA │     │ Streamable HTTP /mcp      │
+└────────┬─────────┘     └─────────────┬─────────────┘
+         │ /api (nginx proxy)          │ HTTP (optional Bearer)
+         │               ┌─────────────▼─────────────┐
+         │               │   inventory-mcp (Go)      │
+         │               │   port 8090 (scratch)     │
+         │               └─────────────┬─────────────┘
+         └─────────────┬───────────────┘
                        ▼
            ┌───────────────────────┐
            │   PostgREST v12.2.3   │
@@ -42,6 +46,7 @@ docker compose up -d --build
 ```
 
 - **PWA Frontend:** http://localhost:8080
+- **MCP Streamable HTTP:** http://localhost:8090/mcp (health: `/healthz`)
 - **PostgREST API:** http://localhost:3000 (OpenAPI spec at root)
 - **PostgreSQL:** `localhost:5432` (db: `inventory`, user: `inventory_admin`)
 
@@ -55,16 +60,22 @@ See **[docs/DEPLOY_EXISTING_STACK.md](docs/DEPLOY_EXISTING_STACK.md)** for the f
 - Applying `001_schema.sql`, `002_views.sql`, and `003_functions.sql` to a shared database
 - Parameterized schema-scoped grants via [db/deploy/grants_existing_db.sql](db/deploy/grants_existing_db.sql) (single-role or split read-only anon + JWT read/write)
 - Reusing a shared multi-schema PostgREST (`INVENTORY_API_SCHEMA=inventory`) **or** running a dedicated PostgREST Nomad job ([deploy/nomad/inventory-postgrest.nomad.hcl](deploy/nomad/inventory-postgrest.nomad.hcl))
+- Deploying the single-binary Go MCP server on Nomad ([deploy/nomad/inventory-mcp.nomad.hcl](deploy/nomad/inventory-mcp.nomad.hcl))
 - Deploying the PWA with configurable `POSTGREST_UPSTREAM` on Nomad ([deploy/nomad/inventory-pwa.nomad.hcl](deploy/nomad/inventory-pwa.nomad.hcl))
-- Connecting the Antigravity plugin with `INVENTORY_API_URL`, `INVENTORY_API_SCHEMA`, and `INVENTORY_API_TOKEN`
+- Connecting the Antigravity plugin via Streamable HTTP (`INVENTORY_MCP_URL`, optional `MCP_AUTH_TOKEN`)
 
 ## Installing the Antigravity Plugin
 
 ```bash
+# Default: connects to deployed Streamable HTTP endpoint (http://localhost:8090/mcp)
 ./scripts/install-plugin.sh
-```
 
-This builds `mcp/`, installs `plugin/inventory-manager` to `~/.gemini/config/plugins/inventory-manager`, and wires `mcp_config.json` to your local `node` + `mcp/dist/index.js` pointing at `http://localhost:3000`.
+# Or against a remote Nomad deployment with Bearer auth:
+INVENTORY_MCP_URL=https://inventory-mcp.example.com/mcp MCP_AUTH_TOKEN="<token>" ./scripts/install-plugin.sh
+
+# Optional local stdio mode (compiles single Go binary mcp/bin/inventory-mcp):
+MCP_MODE=local INVENTORY_API_URL=http://localhost:3000 ./scripts/install-plugin.sh
+```
 
 ### Example Prompts
 
@@ -80,8 +91,9 @@ This builds `mcp/`, installs `plugin/inventory-manager` to `~/.gemini/config/plu
 # 1. SQL schema, cycle prevention, replacement & build RPC tests (runs in ROLLBACK tx)
 docker compose exec -T db psql -U inventory_admin -d inventory -v ON_ERROR_STOP=1 < db/tests/test_db.sql
 
-# 2. MCP server typecheck, build & live stdio integration tests
-cd mcp && npm install && npm run typecheck && npm run build && npm test
+# 2. Go MCP server vet, single-binary build & live Streamable HTTP integration tests
+cd mcp && go vet ./... && go build -o bin/inventory-mcp ./cmd/inventory-mcp && \
+  INVENTORY_API_URL=http://localhost:3000 INVENTORY_API_SCHEMA=inventory go test -v ./...
 
 # 3. PWA typecheck & production build
 cd pwa && npm install && npm run typecheck && npm run build
@@ -103,14 +115,14 @@ inventory-manager/
 │   ├── deploy/
 │   │   └── grants_existing_db.sql # Parameterized grants for shared PostgreSQL
 │   └── tests/test_db.sql     # Self-contained rollback SQL test suite
-├── mcp/                      # TypeScript MCP server (@modelcontextprotocol/sdk)
-│   ├── src/
-│   │   ├── client.ts         # PostgREST client & smart name/code/fuzzy resolvers
-│   │   ├── tools/            # discovery, catalog, stock, bom, supply
-│   │   ├── prompts.ts        # 4 MCP workflow prompts
-│   │   ├── resources.ts      # inventory://overview resource
-│   │   └── index.ts          # Stdio server entrypoint
-│   └── tests/integration.test.ts
+├── mcp/                      # Single-binary Go MCP server (go-sdk, Streamable HTTP + stdio)
+│   ├── Dockerfile            # Multi-stage -> FROM scratch image
+│   ├── go.mod
+│   ├── cmd/inventory-mcp/    # Dual-transport CLI entrypoint (http default, stdio optional)
+│   └── internal/
+│       ├── client/           # PostgREST HTTP client & fuzzy/hierarchy resolvers
+│       └── server/           # 26 tools, 4 prompts, resource, auth middleware, tests
+├── deploy/nomad/             # Nomad service job templates (pwa, mcp, optional postgrest)
 ├── pwa/                      # Vite + React + TypeScript + Tailwind v4 PWA
 │   ├── Dockerfile & nginx.conf
 │   └── src/
