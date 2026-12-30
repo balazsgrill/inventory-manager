@@ -39,14 +39,20 @@ SELECT
   t.full_path,
   t.slug_path,
   t.ancestor_ids,
-  COALESCE(pc.part_count, 0)::integer AS part_count
+  COALESCE(pc.part_count, 0)::integer AS part_count,
+  COALESCE(pmc.parameter_count, 0)::integer AS parameter_count
 FROM tree t
 LEFT JOIN (
   SELECT category_id, count(*) AS part_count
   FROM inventory.parts
   WHERE category_id IS NOT NULL
   GROUP BY category_id
-) pc ON pc.category_id = t.id;
+) pc ON pc.category_id = t.id
+LEFT JOIN (
+  SELECT category_id, count(*) AS parameter_count
+  FROM inventory.category_parameters
+  GROUP BY category_id
+) pmc ON pmc.category_id = t.id;
 
 -- 2. Hierarchical location tree
 CREATE OR REPLACE VIEW inventory.v_locations_tree AS
@@ -218,13 +224,32 @@ SELECT
   COALESCE(rs.replacement_count, 0)::integer AS replacement_count,
   COALESCE(ds.locations, '[]'::jsonb) AS locations,
   p.created_at,
-  p.updated_at
+  p.updated_at,
+  COALESCE(pm.parameters, '{}'::jsonb) AS parameters
 FROM inventory.parts p
 LEFT JOIN inventory.v_categories_tree ct ON ct.id = p.category_id
 LEFT JOIN direct_stock ds ON ds.part_id = p.id
 LEFT JOIN repl_stock rs ON rs.part_id = p.id
 LEFT JOIN bom_counts bc ON bc.part_id = p.id
-LEFT JOIN used_counts uc ON uc.part_id = p.id;
+LEFT JOIN used_counts uc ON uc.part_id = p.id
+LEFT JOIN (
+  SELECT
+    pp.part_id,
+    jsonb_object_agg(
+      cp.key,
+      jsonb_build_object(
+        'value', pp.value_text,
+        'value_num', pp.value_num,
+        'value_bool', pp.value_bool,
+        'unit', cp.unit,
+        'name', cp.name,
+        'data_type', cp.data_type
+      ) ORDER BY cp.sort_order ASC, cp.key ASC
+    ) AS parameters
+  FROM inventory.part_parameters pp
+  JOIN inventory.category_parameters cp ON cp.id = pp.parameter_id
+  GROUP BY pp.part_id
+) pm ON pm.part_id = p.id;
 
 -- 5. Stock by location with ancestor_ids for subtree filtering
 CREATE OR REPLACE VIEW inventory.v_stock_by_location AS
@@ -305,3 +330,120 @@ FROM inventory.stock_movements m
 JOIN inventory.parts p ON p.id = m.part_id
 LEFT JOIN inventory.v_locations_tree fl ON fl.id = m.from_location_id
 LEFT JOIN inventory.v_locations_tree tl ON tl.id = m.to_location_id;
+
+-- 8. Effective category parameters (direct + inherited; child overrides parent by key)
+CREATE OR REPLACE VIEW inventory.v_category_parameters AS
+SELECT DISTINCT ON (c.id, cp.key)
+  c.id AS category_id,
+  c.slug AS category_slug,
+  c.full_path AS category_path,
+  cp.id AS parameter_id,
+  defc.id AS defined_on_category_id,
+  defc.slug AS defined_on_category_slug,
+  defc.name AS defined_on_category_name,
+  defc.full_path AS defined_on_category_path,
+  (cp.category_id <> c.id) AS is_inherited,
+  cp.key,
+  cp.name,
+  cp.data_type,
+  cp.unit,
+  cp.choices,
+  cp.default_value,
+  cp.is_required,
+  cp.sort_order,
+  cp.description
+FROM inventory.v_categories_tree c
+JOIN inventory.category_parameters cp ON cp.category_id = ANY(c.ancestor_ids)
+JOIN inventory.v_categories_tree defc ON defc.id = cp.category_id
+ORDER BY c.id, cp.key, defc.depth DESC, cp.sort_order ASC;
+
+-- 9. Stored part parameter values joined with definitions
+CREATE OR REPLACE VIEW inventory.v_part_parameters AS
+SELECT
+  pp.id,
+  pp.part_id,
+  p.code AS part_code,
+  p.name AS part_name,
+  pp.parameter_id,
+  cp.category_id AS defined_on_category_id,
+  cp.key,
+  cp.name AS parameter_name,
+  cp.data_type,
+  cp.unit,
+  cp.choices,
+  cp.default_value,
+  cp.is_required,
+  cp.sort_order,
+  pp.value_text,
+  pp.value_num,
+  pp.value_bool,
+  pp.notes,
+  pp.updated_at
+FROM inventory.part_parameters pp
+JOIN inventory.parts p ON p.id = pp.part_id
+JOIN inventory.category_parameters cp ON cp.id = pp.parameter_id;
+
+-- 10. Effective parameters for every part (category schema + values + preserved orphaned values)
+CREATE OR REPLACE VIEW inventory.v_part_effective_parameters AS
+SELECT
+  p.id AS part_id,
+  p.code AS part_code,
+  vcp.parameter_id,
+  vcp.defined_on_category_id,
+  vcp.defined_on_category_slug,
+  vcp.defined_on_category_name,
+  vcp.defined_on_category_path,
+  vcp.is_inherited,
+  false AS is_orphaned,
+  vcp.key,
+  vcp.name,
+  vcp.data_type,
+  vcp.unit,
+  vcp.choices,
+  vcp.default_value,
+  vcp.is_required,
+  vcp.sort_order,
+  vcp.description,
+  pp.id AS value_id,
+  pp.value_text,
+  pp.value_num,
+  pp.value_bool,
+  pp.notes,
+  pp.updated_at
+FROM inventory.parts p
+JOIN inventory.v_category_parameters vcp ON vcp.category_id = p.category_id
+LEFT JOIN inventory.part_parameters pp ON pp.part_id = p.id AND pp.parameter_id = vcp.parameter_id
+UNION ALL
+SELECT
+  p.id AS part_id,
+  p.code AS part_code,
+  cp.id AS parameter_id,
+  defc.id AS defined_on_category_id,
+  defc.slug AS defined_on_category_slug,
+  defc.name AS defined_on_category_name,
+  defc.full_path AS defined_on_category_path,
+  false AS is_inherited,
+  true AS is_orphaned,
+  cp.key,
+  cp.name,
+  cp.data_type,
+  cp.unit,
+  cp.choices,
+  cp.default_value,
+  cp.is_required,
+  cp.sort_order,
+  cp.description,
+  pp.id AS value_id,
+  pp.value_text,
+  pp.value_num,
+  pp.value_bool,
+  pp.notes,
+  pp.updated_at
+FROM inventory.part_parameters pp
+JOIN inventory.parts p ON p.id = pp.part_id
+JOIN inventory.category_parameters cp ON cp.id = pp.parameter_id
+JOIN inventory.v_categories_tree defc ON defc.id = cp.category_id
+WHERE NOT EXISTS (
+  SELECT 1 FROM inventory.v_category_parameters vcp
+  WHERE vcp.category_id = p.category_id AND vcp.parameter_id = pp.parameter_id
+);

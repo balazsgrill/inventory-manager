@@ -121,6 +121,7 @@ jobs:
             db/init/001_schema.sql \
             db/init/002_views.sql \
             db/init/003_functions.sql \
+            db/migrations/002_parameters.sql \
             db/deploy/grants_existing_db.sql \
             db/tests/test_db.sql
 

@@ -379,3 +379,139 @@ $$;
 CREATE TRIGGER trg_bom_mark_composite
   AFTER INSERT ON inventory.bom_items
   FOR EACH ROW EXECUTE FUNCTION inventory.mark_parent_composite();
+
+-- 13. Category-defined parameter definitions (inherited down category hierarchy)
+CREATE TABLE inventory.category_parameters (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  category_id uuid NOT NULL REFERENCES inventory.categories(id) ON DELETE CASCADE,
+  key text NOT NULL CHECK (btrim(key) <> ''),
+  name text NOT NULL CHECK (btrim(name) <> ''),
+  data_type text NOT NULL DEFAULT 'text' CHECK (data_type IN ('text', 'number', 'boolean', 'enum')),
+  unit text NOT NULL DEFAULT '',
+  choices text[] NOT NULL DEFAULT '{}'::text[],
+  default_value text,
+  is_required boolean NOT NULL DEFAULT false,
+  sort_order integer NOT NULL DEFAULT 100,
+  description text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT category_parameters_unique_cat_key UNIQUE (category_id, key)
+);
+
+CREATE INDEX idx_category_parameters_cat
+  ON inventory.category_parameters(category_id, sort_order, key);
+CREATE TRIGGER trg_category_parameters_updated_at
+  BEFORE UPDATE ON inventory.category_parameters
+  FOR EACH ROW EXECUTE FUNCTION inventory.set_updated_at();
+
+-- 14. Part parameter values (typed & linked to category_parameters)
+CREATE TABLE inventory.part_parameters (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  part_id uuid NOT NULL REFERENCES inventory.parts(id) ON DELETE CASCADE,
+  parameter_id uuid NOT NULL REFERENCES inventory.category_parameters(id) ON DELETE CASCADE,
+  value_text text NOT NULL DEFAULT '',
+  value_num numeric(20,6),
+  value_bool boolean,
+  notes text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT part_parameters_unique_pair UNIQUE (part_id, parameter_id)
+);
+
+CREATE INDEX idx_part_parameters_part ON inventory.part_parameters(part_id);
+CREATE INDEX idx_part_parameters_param ON inventory.part_parameters(parameter_id);
+CREATE INDEX idx_part_parameters_num ON inventory.part_parameters(parameter_id, value_num) WHERE value_num IS NOT NULL;
+CREATE INDEX idx_part_parameters_text ON inventory.part_parameters(parameter_id, value_text);
+CREATE TRIGGER trg_part_parameters_updated_at
+  BEFORE UPDATE ON inventory.part_parameters
+  FOR EACH ROW EXECUTE FUNCTION inventory.set_updated_at();
+
+-- Validate category membership (on insert / parameter change) and coerce typed parameter values
+CREATE OR REPLACE FUNCTION inventory.validate_part_parameter()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = inventory, public, extensions
+AS $$
+DECLARE
+  v_param record;
+  v_part_cat_id uuid;
+  v_part_code text;
+  v_in_hierarchy boolean;
+  v_lower text;
+BEGIN
+  SELECT id, category_id, key, name, data_type, choices
+  INTO v_param
+  FROM inventory.category_parameters
+  WHERE id = NEW.parameter_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Category parameter not found: %', NEW.parameter_id;
+  END IF;
+
+  IF TG_OP = 'INSERT' OR NEW.parameter_id IS DISTINCT FROM OLD.parameter_id OR NEW.part_id IS DISTINCT FROM OLD.part_id THEN
+    SELECT code, category_id INTO v_part_code, v_part_cat_id
+    FROM inventory.parts
+    WHERE id = NEW.part_id;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Part not found: %', NEW.part_id;
+    END IF;
+
+    IF v_part_cat_id IS NULL THEN
+      RAISE EXCEPTION 'Part % has no category; cannot assign category parameter "%"', v_part_code, v_param.key;
+    END IF;
+
+    WITH RECURSIVE ancestors AS (
+      SELECT id, parent_id FROM inventory.categories WHERE id = v_part_cat_id
+      UNION ALL
+      SELECT c.id, c.parent_id FROM inventory.categories c JOIN ancestors a ON c.id = a.parent_id
+    )
+    SELECT EXISTS (SELECT 1 FROM ancestors WHERE id = v_param.category_id) INTO v_in_hierarchy;
+
+    IF NOT v_in_hierarchy THEN
+      RAISE EXCEPTION 'Parameter "%" does not belong to part % category hierarchy', v_param.key, v_part_code;
+    END IF;
+  END IF;
+
+  IF v_param.data_type = 'number' THEN
+    IF NEW.value_num IS NULL THEN
+      BEGIN
+        NEW.value_num := btrim(NEW.value_text)::numeric(20,6);
+      EXCEPTION WHEN OTHERS THEN
+        RAISE EXCEPTION 'Parameter "%" expects a numeric value, got %', v_param.key, quote_literal(NEW.value_text);
+      END;
+    END IF;
+    NEW.value_text := trim_scale(NEW.value_num)::text;
+    NEW.value_bool := NULL;
+  ELSIF v_param.data_type = 'boolean' THEN
+    IF NEW.value_bool IS NULL THEN
+      v_lower := lower(btrim(NEW.value_text));
+      IF v_lower IN ('true', 't', '1', 'yes', 'y') THEN
+        NEW.value_bool := true;
+      ELSIF v_lower IN ('false', 'f', '0', 'no', 'n') THEN
+        NEW.value_bool := false;
+      ELSE
+        RAISE EXCEPTION 'Parameter "%" expects a boolean value, got %', v_param.key, quote_literal(NEW.value_text);
+      END IF;
+    END IF;
+    NEW.value_text := CASE WHEN NEW.value_bool THEN 'true' ELSE 'false' END;
+    NEW.value_num := NULL;
+  ELSIF v_param.data_type = 'enum' THEN
+    IF COALESCE(array_length(v_param.choices, 1), 0) > 0 AND NOT (NEW.value_text = ANY(v_param.choices)) THEN
+      RAISE EXCEPTION 'Parameter "%" expects one of [%], got %',
+        v_param.key, array_to_string(v_param.choices, ', '), quote_literal(NEW.value_text);
+    END IF;
+    NEW.value_num := NULL;
+    NEW.value_bool := NULL;
+  ELSE
+    NEW.value_num := NULL;
+    NEW.value_bool := NULL;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_part_parameters_validate
+  BEFORE INSERT OR UPDATE ON inventory.part_parameters
+  FOR EACH ROW EXECUTE FUNCTION inventory.validate_part_parameter();

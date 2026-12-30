@@ -286,4 +286,102 @@ BEGIN
   RAISE NOTICE 'PASS: search_parts_ranked fuzzy match (T-MCP23027 -> %)', v_res->0->>'code';
 END $$;
 
+-- 10. Category parameters, inheritance, override, typing, validation, search & orphan preservation
+DO $$
+DECLARE
+  v_elec uuid; v_res_cat uuid; v_relays_cat uuid;
+  v_r1k uuid; v_srd uuid;
+  v_p_mount uuid; v_p_val uuid; v_p_tol uuid; v_p_rohs uuid; v_p_override uuid;
+  v_cnt integer; v_res jsonb; v_search jsonb;
+  v_failed boolean;
+  v_num numeric; v_bool boolean; v_is_orph boolean;
+BEGIN
+  SELECT id INTO v_elec FROM inventory.categories WHERE slug = 't-electronics';
+  SELECT id INTO v_res_cat FROM inventory.categories WHERE slug = 't-resistors';
+  SELECT id INTO v_relays_cat FROM inventory.categories WHERE slug = 't-relays';
+  SELECT id INTO v_r1k FROM inventory.parts WHERE code = 'T-RES-1K-0603';
+  SELECT id INTO v_srd FROM inventory.parts WHERE code = 'T-SRD-05VDC-SL-C';
+
+  -- Inherited parameter on parent category
+  INSERT INTO inventory.category_parameters (category_id, key, name, data_type, choices, sort_order)
+  VALUES (v_elec, 'mount', 'Mount Type', 'enum', ARRAY['SMD','THT','Module'], 10)
+  RETURNING id INTO v_p_mount;
+
+  -- Child-specific parameters
+  INSERT INTO inventory.category_parameters (category_id, key, name, data_type, unit, sort_order)
+  VALUES (v_res_cat, 'resistance', 'Resistance', 'number', 'ohm', 20)
+  RETURNING id INTO v_p_val;
+
+  INSERT INTO inventory.category_parameters (category_id, key, name, data_type, unit, sort_order)
+  VALUES (v_res_cat, 'tolerance', 'Tolerance', 'text', '%', 30)
+  RETURNING id INTO v_p_tol;
+
+  INSERT INTO inventory.category_parameters (category_id, key, name, data_type, sort_order)
+  VALUES (v_res_cat, 'rohs', 'RoHS Compliant', 'boolean', 40)
+  RETURNING id INTO v_p_rohs;
+
+  -- Override parent 'mount' default on child category
+  INSERT INTO inventory.category_parameters (category_id, key, name, data_type, choices, default_value, sort_order)
+  VALUES (v_res_cat, 'mount', 'Mount Type (Resistor)', 'enum', ARRAY['SMD','THT'], 'SMD', 10)
+  RETURNING id INTO v_p_override;
+
+  -- Check inheritance & override resolution
+  SELECT count(*) INTO v_cnt FROM inventory.v_category_parameters WHERE category_id = v_res_cat;
+  ASSERT v_cnt = 4, format('Expected 4 effective parameters on t-resistors, got %s', v_cnt);
+
+  SELECT count(*) INTO v_cnt FROM inventory.v_category_parameters
+  WHERE category_id = v_res_cat AND key = 'mount' AND parameter_id = v_p_override AND is_inherited = false;
+  ASSERT v_cnt = 1, 'Expected child mount parameter to override parent';
+
+  -- Set typed values via RPC (including coercion from string for boolean)
+  v_res := inventory.set_part_parameters(v_r1k, '{"resistance": 1000, "mount": "SMD", "rohs": "yes", "tolerance": "1%"}'::jsonb, false);
+  SELECT value_num INTO v_num FROM inventory.part_parameters WHERE part_id = v_r1k AND parameter_id = v_p_val;
+  SELECT value_bool INTO v_bool FROM inventory.part_parameters WHERE part_id = v_r1k AND parameter_id = v_p_rohs;
+  ASSERT v_num = 1000, format('Expected numeric 1000, got %s', v_num);
+  ASSERT v_bool = true, 'Expected boolean true from "yes"';
+
+  -- Search by parameter value
+  v_search := inventory.search_parts_ranked('1000', v_res_cat, false, 5);
+  ASSERT jsonb_array_length(v_search) >= 1 AND (v_search->0->>'code') = 'T-RES-1K-0603',
+    'Expected search_parts_ranked to find T-RES-1K-0603 by parameter value 1000';
+
+  -- Reject invalid enum value
+  v_failed := false;
+  BEGIN
+    PERFORM inventory.set_part_parameters(v_r1k, '{"mount": "GLUED"}'::jsonb, false);
+  EXCEPTION WHEN OTHERS THEN v_failed := true; END;
+  ASSERT v_failed, 'Expected invalid enum value to fail';
+
+  -- Reject non-numeric value
+  v_failed := false;
+  BEGIN
+    PERFORM inventory.set_part_parameters(v_r1k, '{"resistance": "abc"}'::jsonb, false);
+  EXCEPTION WHEN OTHERS THEN v_failed := true; END;
+  ASSERT v_failed, 'Expected non-numeric value to fail';
+
+  -- Reject assigning parameter from unrelated category
+  v_failed := false;
+  BEGIN
+    INSERT INTO inventory.part_parameters (part_id, parameter_id, value_text)
+    VALUES (v_srd, v_p_val, '470');
+  EXCEPTION WHEN OTHERS THEN v_failed := true; END;
+  ASSERT v_failed, 'Expected unrelated category parameter insert to fail';
+
+  -- Unset single parameter via null
+  PERFORM inventory.set_part_parameters(v_r1k, '{"tolerance": null}'::jsonb, false);
+  SELECT count(*) INTO v_cnt FROM inventory.part_parameters WHERE part_id = v_r1k AND parameter_id = v_p_tol;
+  ASSERT v_cnt = 0, 'Expected tolerance row deleted when set to null';
+
+  -- Zero-data-loss when moving a part to another category
+  UPDATE inventory.parts SET category_id = v_relays_cat WHERE id = v_r1k;
+  SELECT count(*) INTO v_cnt FROM inventory.part_parameters WHERE part_id = v_r1k AND parameter_id = v_p_val;
+  ASSERT v_cnt = 1, 'Expected stored resistance value to survive category move';
+
+  SELECT is_orphaned INTO v_is_orph FROM inventory.v_part_effective_parameters
+  WHERE part_id = v_r1k AND parameter_id = v_p_val;
+  ASSERT v_is_orph = true, 'Expected moved parameter to show as is_orphaned=true in v_part_effective_parameters';
+
+  RAISE NOTICE 'PASS: category parameters, inheritance, typing, validation, search, and orphan preservation';
+END $$;
+
 ROLLBACK;

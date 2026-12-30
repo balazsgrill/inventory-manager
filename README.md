@@ -32,6 +32,7 @@ A simple, generic, self-hosted inventory management system built on **PostgreSQL
 ## Features
 
 - **Parts catalog** with unique code, name, description, unit, min-stock threshold, tags, flexible JSONB attributes, and hierarchical categorization.
+- **Category-defined parameters** inherited down the category hierarchy (`text`, `number`, `boolean`, `enum`, units, choices, required flag) with validated, typed values on parts (preserved even if a part is moved to another category).
 - **Composite parts & BOMs** with cycle detection, direct & replacement-aware readiness checks, dry-run previews, and atomic consumption + production (no double-allocation of shared parts/replacements).
 - **Replacements / substitutes** supporting both bidirectional and one-way rules, priorities, and live effective-stock rollups.
 - **Hierarchical locations & stock** (warehouse -> room -> shelf -> box -> bin) with subtree stock queries (`ancestor_ids`) and an append-only `stock_movements` audit log.
@@ -128,6 +129,8 @@ inventory-manager/
 │   │   └── 004_grants.sql    # Local Docker Compose grants only
 │   ├── deploy/
 │   │   └── grants_existing_db.sql # Parameterized grants for shared PostgreSQL
+│   ├── migrations/
+│   │   └── 002_parameters.sql     # Idempotent zero-data-loss upgrade for existing DBs
 │   └── tests/test_db.sql     # Self-contained rollback SQL test suite
 ├── mcp/                      # Single-binary Go MCP server (go-sdk, Streamable HTTP + stdio)
 │   ├── Dockerfile            # Multi-stage -> FROM scratch image

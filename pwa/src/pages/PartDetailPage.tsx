@@ -11,12 +11,15 @@ import {
   Repeat,
   CheckCircle2,
   AlertTriangle,
+  SlidersHorizontal,
+  Save,
 } from "lucide-react";
 import {
   api,
   BomItemDetail,
   BuildAvailabilityResult,
   LocationTree,
+  PartEffectiveParameter,
   PartLink,
   PartReplacement,
   PartSummary,
@@ -40,6 +43,9 @@ export function PartDetailPage() {
   const [replacements, setReplacements] = useState<PartReplacement[]>([]);
   const [links, setLinks] = useState<PartLink[]>([]);
   const [movements, setMovements] = useState<StockMovementDetail[]>([]);
+  const [partParams, setPartParams] = useState<PartEffectiveParameter[]>([]);
+  const [paramDraft, setParamDraft] = useState<Record<string, string>>({});
+  const [savingParams, setSavingParams] = useState(false);
   const [buildReady, setBuildReady] = useState<BuildAvailabilityResult | null>(null);
   const [error, setError] = useState("");
   const [stockModal, setStockModal] = useState<{ open: boolean; locId?: string; mode?: "receive" | "consume" | "adjust" | "move" }>({ open: false });
@@ -61,7 +67,7 @@ export function PartDetailPage() {
     if (!id) return;
     setError("");
     try {
-      const [p, ap, locs, sups, b, ui, repl, lnk, mov] = await Promise.all([
+      const [p, ap, locs, sups, b, ui, repl, lnk, mov, eparams] = await Promise.all([
         api.getPart(id),
         api.getParts(),
         api.getLocations(),
@@ -71,6 +77,7 @@ export function PartDetailPage() {
         api.getPartReplacements(id),
         api.getPartLinks(id),
         api.getMovements({ part_id: `eq.${id}`, limit: "25" }),
+        api.getPartEffectiveParameters(id),
       ]);
       setPart(p);
       setAllParts(ap);
@@ -81,6 +88,12 @@ export function PartDetailPage() {
       setReplacements(repl);
       setLinks(lnk);
       setMovements(mov);
+      setPartParams(eparams);
+      const draft: Record<string, string> = {};
+      for (const ep of eparams) {
+        draft[ep.key] = ep.value_text ?? "";
+      }
+      setParamDraft(draft);
 
       if (b.length > 0) {
         const ready = await api.checkBuildAvailability(id, 1, true);
@@ -242,6 +255,109 @@ export function PartDetailPage() {
         <Metric label="Effective Available" value={`${formatQty(part.effective_stock)} ${part.unit}`} />
         <Metric label="Minimum Threshold" value={`${formatQty(part.min_stock)} ${part.unit}`} />
       </div>
+
+      {/* Category Parameters */}
+      {partParams.length > 0 && (
+        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-b border-slate-200 dark:border-slate-800">
+            <h2 className="font-semibold text-sm flex items-center gap-2">
+              <SlidersHorizontal className="h-4 w-4 text-teal-700" /> Parameters
+            </h2>
+            <button
+              type="button"
+              disabled={savingParams}
+              onClick={async () => {
+                if (!part) return;
+                setSavingParams(true);
+                setError("");
+                try {
+                  const payload: Record<string, unknown> = {};
+                  for (const ep of partParams) {
+                    if (ep.is_orphaned) continue;
+                    const raw = (paramDraft[ep.key] ?? "").trim();
+                    if (raw === "") {
+                      if (ep.value_id) payload[ep.key] = null;
+                    } else if (ep.data_type === "number") {
+                      payload[ep.key] = Number(raw);
+                    } else if (ep.data_type === "boolean") {
+                      payload[ep.key] = raw === "true";
+                    } else {
+                      payload[ep.key] = raw;
+                    }
+                  }
+                  await api.setPartParameters(part.id, payload, false);
+                  load();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                } finally {
+                  setSavingParams(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-teal-600 disabled:opacity-50"
+            >
+              <Save className="h-3.5 w-3.5" /> {savingParams ? "Saving..." : "Save Parameters"}
+            </button>
+          </div>
+          <div className="p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {partParams.map((ep) => (
+              <div key={ep.parameter_id} className="space-y-1">
+                <label className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400">
+                  <span>{ep.name}</span>
+                  {ep.unit && <span className="font-mono text-[10px] text-slate-400">({ep.unit})</span>}
+                  {ep.is_required && <span className="text-amber-600">*</span>}
+                  {ep.is_inherited && (
+                    <span className="rounded bg-slate-100 dark:bg-slate-800 px-1 py-0.5 text-[10px] font-normal">
+                      inherited
+                    </span>
+                  )}
+                  {ep.is_orphaned && (
+                    <span className="rounded bg-amber-100 dark:bg-amber-950 px-1 py-0.5 text-[10px] font-normal text-amber-700 dark:text-amber-300">
+                      preserved from {ep.defined_on_category_name}
+                    </span>
+                  )}
+                </label>
+                {ep.is_orphaned ? (
+                  <div className="rounded-lg border border-dashed border-amber-300 dark:border-amber-800 px-3 py-2 text-sm font-mono text-slate-600 dark:text-slate-400">
+                    {ep.value_text ?? "—"}
+                  </div>
+                ) : ep.data_type === "enum" ? (
+                  <select
+                    value={paramDraft[ep.key] ?? ""}
+                    onChange={(e) => setParamDraft((d) => ({ ...d, [ep.key]: e.target.value }))}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-sm"
+                  >
+                    <option value="">(unset)</option>
+                    {ep.choices.map((ch) => (
+                      <option key={ch} value={ch}>
+                        {ch}
+                      </option>
+                    ))}
+                  </select>
+                ) : ep.data_type === "boolean" ? (
+                  <select
+                    value={paramDraft[ep.key] ?? ""}
+                    onChange={(e) => setParamDraft((d) => ({ ...d, [ep.key]: e.target.value }))}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-sm"
+                  >
+                    <option value="">(unset)</option>
+                    <option value="true">true</option>
+                    <option value="false">false</option>
+                  </select>
+                ) : (
+                  <input
+                    type={ep.data_type === "number" ? "number" : "text"}
+                    step="any"
+                    value={paramDraft[ep.key] ?? ""}
+                    onChange={(e) => setParamDraft((d) => ({ ...d, [ep.key]: e.target.value }))}
+                    placeholder={ep.default_value ? `e.g. ${ep.default_value}` : ""}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-1.5 text-sm font-mono"
+                  />
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Stock by location */}

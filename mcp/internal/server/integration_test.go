@@ -178,6 +178,7 @@ func TestStreamableHTTPIntegration(t *testing.T) {
 		"search_parts", "get_part", "check_availability", "list_categories",
 		"list_locations", "get_location_stock", "get_low_stock", "get_stock_history",
 		"upsert_part", "categorize_part", "upsert_category", "upsert_location",
+		"list_category_parameters", "upsert_category_parameter", "delete_category_parameter", "set_part_parameters",
 		"manage_replacement", "manage_part_link", "receive_stock", "consume_stock",
 		"adjust_stock", "move_stock", "set_bom", "check_build_readiness",
 		"build_composite_part", "list_suppliers", "upsert_supplier",
@@ -377,5 +378,66 @@ func TestStreamableHTTPIntegration(t *testing.T) {
 	})
 	if recOrder["order_status"] != "received" {
 		t.Fatalf("expected order_status=received, got %#v", recOrder)
+	}
+
+	// 8. Category parameters: inheritance, typing, validation, auto_define_missing, get_part & search filter
+	mustCall(t, ctx, session, "upsert_category_parameter", map[string]any{
+		"category":   "GT-Electronics",
+		"key":        "mount",
+		"name":       "Mount Type",
+		"data_type":  "enum",
+		"choices":    []string{"SMD", "THT", "Module"},
+		"sort_order": 10,
+	})
+	mustCall(t, ctx, session, "upsert_category_parameter", map[string]any{
+		"category":   "GT-Electronics / GT-Relays",
+		"key":        "coil_voltage",
+		"name":       "Coil Voltage",
+		"data_type":  "number",
+		"unit":       "V",
+		"sort_order": 20,
+	})
+
+	catParams := mustCall(t, ctx, session, "list_category_parameters", map[string]any{
+		"category": "GT-Relays",
+	})
+	if catParams["count"].(float64) != 2 {
+		t.Fatalf("expected 2 effective parameters on GT-Relays, got %#v", catParams)
+	}
+
+	mustCall(t, ctx, session, "set_part_parameters", map[string]any{
+		"part": "GT-SRD-05V",
+		"parameters": map[string]any{
+			"mount":        "THT",
+			"coil_voltage": 5,
+		},
+	})
+
+	// Reject invalid enum choice
+	if badOut, isErr := callJSON(t, ctx, session, "set_part_parameters", map[string]any{
+		"part":       "GT-SRD-05V",
+		"parameters": map[string]any{"mount": "INVALID"},
+	}); !isErr {
+		t.Fatalf("expected enum validation error, got %#v", badOut)
+	}
+
+	// Auto-define missing parameter
+	mustCall(t, ctx, session, "set_part_parameters", map[string]any{
+		"part":                "GT-SRD-05V",
+		"auto_define_missing": true,
+		"parameters":          map[string]any{"latching": false},
+	})
+
+	partDetail := mustCall(t, ctx, session, "get_part", map[string]any{"part": "GT-SRD-05V"})
+	if len(partDetail["parameters"].([]any)) < 3 {
+		t.Fatalf("expected >= 3 effective parameters in get_part, got %#v", partDetail["parameters"])
+	}
+
+	filtered := mustCall(t, ctx, session, "search_parts", map[string]any{
+		"category":   "GT-Relays",
+		"parameters": map[string]any{"coil_voltage": "5", "mount": "THT"},
+	})
+	if filtered["count"].(float64) != 1 {
+		t.Fatalf("expected 1 relay matching coil_voltage=5 & mount=THT, got %#v", filtered)
 	}
 }

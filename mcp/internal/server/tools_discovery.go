@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/balazsgrill/inventory-manager/mcp/internal/client"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -12,14 +13,15 @@ import (
 
 func registerDiscoveryTools(s *mcp.Server, c *client.Client) {
 	type searchPartsIn struct {
-		Query       string `json:"query,omitempty" jsonschema:"Part code, name, keyword, or tag to search for. Empty returns all parts."`
-		Category    string `json:"category,omitempty" jsonschema:"Filter by category UUID, slug, name, or path (includes sub-categories)."`
-		OnlyInStock bool   `json:"only_in_stock,omitempty" jsonschema:"Only return parts with effective stock > 0."`
-		Limit       *int   `json:"limit,omitempty" jsonschema:"Maximum number of results (1-200, default 25)."`
+		Query       string            `json:"query,omitempty" jsonschema:"Part code, name, keyword, parameter value, or tag to search for. Empty returns all parts."`
+		Category    string            `json:"category,omitempty" jsonschema:"Filter by category UUID, slug, name, or path (includes sub-categories)."`
+		OnlyInStock bool              `json:"only_in_stock,omitempty" jsonschema:"Only return parts with effective stock > 0."`
+		Parameters  map[string]string `json:"parameters,omitempty" jsonschema:"Optional parameter key->value filter (case-insensitive substring match)."`
+		Limit       *int              `json:"limit,omitempty" jsonschema:"Maximum number of results (1-200, default 25)."`
 	}
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "search_parts",
-		Description: "Search parts by code, name, description, tag, or attribute using exact and fuzzy trigram matching. Returns direct stock, replacement stock, effective stock, category path, and storage locations.",
+		Description: "Search parts by code, name, description, tag, parameter value, or attribute using exact and fuzzy trigram matching. Returns direct stock, replacement stock, effective stock, category path, parameters, and storage locations.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in searchPartsIn) (*mcp.CallToolResult, any, error) {
 		var catID *string
 		if in.Category != "" {
@@ -37,9 +39,48 @@ func registerDiscoveryTools(s *mcp.Server, c *client.Client) {
 		if limit > 200 {
 			limit = 200
 		}
-		results, err := c.SearchPartsRanked(ctx, in.Query, catID, in.OnlyInStock, limit)
+		fetchLimit := limit
+		if len(in.Parameters) > 0 {
+			fetchLimit = 200
+		}
+		results, err := c.SearchPartsRanked(ctx, in.Query, catID, in.OnlyInStock, fetchLimit)
 		if err != nil {
 			return jsonErr(err)
+		}
+		if len(in.Parameters) > 0 {
+			filtered := make([]client.PartSummary, 0, len(results))
+			for _, p := range results {
+				match := true
+				for fk, fv := range in.Parameters {
+					want := strings.ToLower(strings.TrimSpace(fv))
+					raw, ok := p.Parameters[strings.ToLower(strings.TrimSpace(fk))]
+					if !ok {
+						// Also try exact key casing
+						raw, ok = p.Parameters[fk]
+					}
+					if !ok {
+						match = false
+						break
+					}
+					entry, ok := raw.(map[string]any)
+					if !ok {
+						match = false
+						break
+					}
+					got := strings.ToLower(fmt.Sprint(entry["value"]))
+					if !strings.Contains(got, want) {
+						match = false
+						break
+					}
+				}
+				if match {
+					filtered = append(filtered, p)
+					if len(filtered) >= limit {
+						break
+					}
+				}
+			}
+			results = filtered
 		}
 		return jsonOK(map[string]any{
 			"query": in.Query,
@@ -92,6 +133,13 @@ func registerDiscoveryTools(s *mcp.Server, c *client.Client) {
 		}, &movements); err != nil {
 			return jsonErr(err)
 		}
+		var effectiveParams []client.PartEffectiveParameterRow
+		if err := c.Get(ctx, "v_part_effective_parameters", url.Values{
+			"part_id": {"eq." + summary.ID},
+			"order":   {"is_orphaned.asc,sort_order.asc,key.asc"},
+		}, &effectiveParams); err != nil {
+			return jsonErr(err)
+		}
 		if bom == nil {
 			bom = []map[string]any{}
 		}
@@ -107,6 +155,9 @@ func registerDiscoveryTools(s *mcp.Server, c *client.Client) {
 		if movements == nil {
 			movements = []map[string]any{}
 		}
+		if effectiveParams == nil {
+			effectiveParams = []client.PartEffectiveParameterRow{}
+		}
 		return jsonOK(map[string]any{
 			"id":                summary.ID,
 			"code":              summary.Code,
@@ -121,6 +172,7 @@ func registerDiscoveryTools(s *mcp.Server, c *client.Client) {
 			"min_stock":         summary.MinStock,
 			"tags":              summary.Tags,
 			"attributes":        summary.Attributes,
+			"parameters":        effectiveParams,
 			"direct_stock":      summary.DirectStock,
 			"replacement_stock": summary.ReplacementStock,
 			"effective_stock":   summary.EffectiveStock,

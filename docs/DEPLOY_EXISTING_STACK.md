@@ -229,8 +229,19 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 < db/tests/test_db.sql
 
 ## Upgrades & Clean Uninstall
 
-### Applying Future Schema Updates
+### Applying Future Schema Updates (Zero-Data-Loss Migrations)
 
+To upgrade an existing v1 `inventory` schema with **category parameters & part parameter values** without losing any existing rows (categories, parts, `parts.attributes`, stock, BOMs, replacements, or orders):
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
+  -v pgrst_role=your_pgrst_role \
+  -f db/migrations/002_parameters.sql
+```
+
+The migration is transactional and fully idempotent (`CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE VIEW` appending new columns at the end only), grants access to the new tables/views/function on `pgrst_role` when supplied, and emits `NOTIFY pgrst, 'reload schema';`. Moving a part to a different category also preserves its existing `part_parameters` rows (`is_orphaned = true` in `v_part_effective_parameters`).
+
+For general view/function updates:
 1. Apply updated `002_views.sql` and/or `003_functions.sql` (views use `CREATE OR REPLACE`).
 2. Re-run `db/deploy/grants_existing_db.sql` if new tables/functions were added (it ends with `NOTIFY pgrst, 'reload schema';`).
 

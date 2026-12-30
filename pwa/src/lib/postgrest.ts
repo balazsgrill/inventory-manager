@@ -9,6 +9,55 @@ export interface CategoryTree {
   slug_path: string;
   ancestor_ids: string[];
   part_count: number;
+  parameter_count?: number;
+}
+
+export interface CategoryParameterRow {
+  category_id: string;
+  category_slug: string;
+  category_path: string;
+  parameter_id: string;
+  defined_on_category_id: string;
+  defined_on_category_slug: string;
+  defined_on_category_name: string;
+  defined_on_category_path: string;
+  is_inherited: boolean;
+  key: string;
+  name: string;
+  data_type: "text" | "number" | "boolean" | "enum";
+  unit: string;
+  choices: string[];
+  default_value: string | null;
+  is_required: boolean;
+  sort_order: number;
+  description: string;
+}
+
+export interface PartEffectiveParameter {
+  part_id: string;
+  part_code: string;
+  parameter_id: string;
+  defined_on_category_id: string;
+  defined_on_category_slug: string;
+  defined_on_category_name: string;
+  defined_on_category_path: string;
+  is_inherited: boolean;
+  is_orphaned: boolean;
+  key: string;
+  name: string;
+  data_type: "text" | "number" | "boolean" | "enum";
+  unit: string;
+  choices: string[];
+  default_value: string | null;
+  is_required: boolean;
+  sort_order: number;
+  description: string;
+  value_id: string | null;
+  value_text: string | null;
+  value_num: number | null;
+  value_bool: boolean | null;
+  notes: string | null;
+  updated_at: string | null;
 }
 
 export interface LocationTree {
@@ -56,6 +105,17 @@ export interface PartSummary {
   used_in_count: number;
   replacement_count: number;
   locations: PartLocationQty[];
+  parameters?: Record<
+    string,
+    {
+      value: string;
+      value_num: number | null;
+      value_bool: boolean | null;
+      unit: string;
+      name: string;
+      data_type: string;
+    }
+  >;
   created_at: string;
   updated_at: string;
   match_score?: number;
@@ -530,4 +590,23 @@ export const api = {
     p_notes?: string;
     p_performed_by?: string;
   }) => req("rpc/receive_supply_order_item", { method: "POST", body: { p_performed_by: "human", ...args } }),
+
+  // Parameters
+  getCategoryParameters: (categoryId: string) =>
+    req<CategoryParameterRow[]>("v_category_parameters", {
+      params: { category_id: `eq.${categoryId}`, order: "is_inherited.asc,sort_order.asc,key.asc" },
+    }),
+  createCategoryParameter: (body: Record<string, unknown>) =>
+    req("category_parameters", { method: "POST", body, prefer: "return=representation" }),
+  deleteCategoryParameter: (id: string) =>
+    req("category_parameters", { method: "DELETE", params: { id: `eq.${id}` } }),
+  getPartEffectiveParameters: (partId: string) =>
+    req<PartEffectiveParameter[]>("v_part_effective_parameters", {
+      params: { part_id: `eq.${partId}`, order: "is_orphaned.asc,sort_order.asc,key.asc" },
+    }),
+  setPartParameters: (partId: string, values: Record<string, unknown>, replace = false) =>
+    req("rpc/set_part_parameters", {
+      method: "POST",
+      body: { p_part_id: partId, p_values: values, p_replace: replace },
+    }),
 };

@@ -121,21 +121,72 @@ type PartSummary struct {
 	UsedInCount      int               `json:"used_in_count"`
 	ReplacementCount int               `json:"replacement_count"`
 	Locations        []PartLocationQty `json:"locations"`
+	Parameters       map[string]any    `json:"parameters,omitempty"`
 	MatchScore       *float64          `json:"match_score,omitempty"`
 }
 
 // CategoryTreeRow mirrors inventory.v_categories_tree.
 type CategoryTreeRow struct {
-	ID          string   `json:"id"`
-	Slug        string   `json:"slug"`
-	Name        string   `json:"name"`
-	ParentID    *string  `json:"parent_id"`
-	Description string   `json:"description"`
-	Depth       int      `json:"depth"`
-	FullPath    string   `json:"full_path"`
-	SlugPath    string   `json:"slug_path"`
-	AncestorIDs []string `json:"ancestor_ids"`
-	PartCount   int      `json:"part_count"`
+	ID             string   `json:"id"`
+	Slug           string   `json:"slug"`
+	Name           string   `json:"name"`
+	ParentID       *string  `json:"parent_id"`
+	Description    string   `json:"description"`
+	Depth          int      `json:"depth"`
+	FullPath       string   `json:"full_path"`
+	SlugPath       string   `json:"slug_path"`
+	AncestorIDs    []string `json:"ancestor_ids"`
+	PartCount      int      `json:"part_count"`
+	ParameterCount int      `json:"parameter_count"`
+}
+
+// CategoryParameterRow mirrors inventory.v_category_parameters.
+type CategoryParameterRow struct {
+	CategoryID            string   `json:"category_id"`
+	CategorySlug          string   `json:"category_slug"`
+	CategoryPath          string   `json:"category_path"`
+	ParameterID           string   `json:"parameter_id"`
+	DefinedOnCategoryID   string   `json:"defined_on_category_id"`
+	DefinedOnCategorySlug string   `json:"defined_on_category_slug"`
+	DefinedOnCategoryName string   `json:"defined_on_category_name"`
+	DefinedOnCategoryPath string   `json:"defined_on_category_path"`
+	IsInherited           bool     `json:"is_inherited"`
+	Key                   string   `json:"key"`
+	Name                  string   `json:"name"`
+	DataType              string   `json:"data_type"`
+	Unit                  string   `json:"unit"`
+	Choices               []string `json:"choices"`
+	DefaultValue          *string  `json:"default_value"`
+	IsRequired            bool     `json:"is_required"`
+	SortOrder             int      `json:"sort_order"`
+	Description           string   `json:"description"`
+}
+
+// PartEffectiveParameterRow mirrors inventory.v_part_effective_parameters.
+type PartEffectiveParameterRow struct {
+	PartID                string   `json:"part_id"`
+	PartCode              string   `json:"part_code"`
+	ParameterID           string   `json:"parameter_id"`
+	DefinedOnCategoryID   string   `json:"defined_on_category_id"`
+	DefinedOnCategorySlug string   `json:"defined_on_category_slug"`
+	DefinedOnCategoryName string   `json:"defined_on_category_name"`
+	DefinedOnCategoryPath string   `json:"defined_on_category_path"`
+	IsInherited           bool     `json:"is_inherited"`
+	IsOrphaned            bool     `json:"is_orphaned"`
+	Key                   string   `json:"key"`
+	Name                  string   `json:"name"`
+	DataType              string   `json:"data_type"`
+	Unit                  string   `json:"unit"`
+	Choices               []string `json:"choices"`
+	DefaultValue          *string  `json:"default_value"`
+	IsRequired            bool     `json:"is_required"`
+	SortOrder             int      `json:"sort_order"`
+	Description           string   `json:"description"`
+	ValueID               *string  `json:"value_id"`
+	ValueText             *string  `json:"value_text"`
+	ValueNum              *float64 `json:"value_num"`
+	ValueBool             *bool    `json:"value_bool"`
+	Notes                 *string  `json:"notes"`
 }
 
 // LocationTreeRow mirrors inventory.v_locations_tree.

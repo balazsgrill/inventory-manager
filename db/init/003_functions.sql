@@ -872,6 +872,7 @@ BEGIN
             SELECT 1 FROM unnest(ps.tags) tg WHERE lower(tg) = lower(v_q) OR tg ILIKE '%' || v_q || '%'
           ) THEN 0.72 ELSE 0.0 END,
           CASE WHEN ps.description ILIKE '%' || v_q || '%' THEN 0.60 ELSE 0.0 END,
+          CASE WHEN ps.parameters::text ILIKE '%' || v_q || '%' THEN 0.58 ELSE 0.0 END,
           CASE WHEN ps.attributes::text ILIKE '%' || v_q || '%' THEN 0.55 ELSE 0.0 END,
           similarity(ps.code, v_q)::numeric,
           similarity(ps.name, v_q)::numeric
@@ -891,5 +892,117 @@ BEGIN
   ) t;
 
   RETURN v_results;
+END;
+$$;
+
+-- 7. set_part_parameters: atomically set/unset typed parameter values on a part
+CREATE OR REPLACE FUNCTION inventory.set_part_parameters(
+  p_part_id uuid,
+  p_values jsonb,
+  p_replace boolean DEFAULT false
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SET search_path = inventory, public, extensions
+AS $$
+DECLARE
+  v_part_code text;
+  v_part_cat_id uuid;
+  v_kv record;
+  v_param_id uuid;
+  v_data_type text;
+  v_avail_keys text;
+  v_kept_ids uuid[] := '{}'::uuid[];
+  v_val_text text;
+  v_val_num numeric(20,6);
+  v_val_bool boolean;
+  v_jtype text;
+  v_result jsonb;
+BEGIN
+  IF p_values IS NULL OR jsonb_typeof(p_values) <> 'object' THEN
+    RAISE EXCEPTION 'p_values must be a JSON object mapping parameter keys to values';
+  END IF;
+
+  SELECT code, category_id INTO v_part_code, v_part_cat_id
+  FROM inventory.parts
+  WHERE id = p_part_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Part not found: %', p_part_id;
+  END IF;
+
+  IF v_part_cat_id IS NULL THEN
+    RAISE EXCEPTION 'Part % has no category assigned; assign a category with parameters first', v_part_code;
+  END IF;
+
+  FOR v_kv IN SELECT key, value FROM jsonb_each(p_values)
+  LOOP
+    SELECT parameter_id, data_type INTO v_param_id, v_data_type
+    FROM inventory.v_category_parameters
+    WHERE category_id = v_part_cat_id
+      AND (lower(key) = lower(v_kv.key) OR parameter_id::text = v_kv.key)
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+      SELECT string_agg(key, ', ' ORDER BY sort_order, key)
+      INTO v_avail_keys
+      FROM inventory.v_category_parameters
+      WHERE category_id = v_part_cat_id;
+
+      RAISE EXCEPTION 'Unknown parameter "%" for part % (available parameters: %)',
+        v_kv.key, v_part_code, COALESCE(v_avail_keys, 'none');
+    END IF;
+
+    v_jtype := jsonb_typeof(v_kv.value);
+    IF v_jtype = 'null' THEN
+      DELETE FROM inventory.part_parameters
+      WHERE part_id = p_part_id AND parameter_id = v_param_id;
+      CONTINUE;
+    END IF;
+
+    v_val_text := '';
+    v_val_num := NULL;
+    v_val_bool := NULL;
+
+    IF v_jtype = 'number' THEN
+      v_val_num := (v_kv.value #>> '{}')::numeric(20,6);
+      v_val_text := trim_scale(v_val_num)::text;
+    ELSIF v_jtype = 'boolean' THEN
+      v_val_bool := (v_kv.value #>> '{}')::boolean;
+      v_val_text := CASE WHEN v_val_bool THEN 'true' ELSE 'false' END;
+    ELSE
+      v_val_text := v_kv.value #>> '{}';
+    END IF;
+
+    INSERT INTO inventory.part_parameters (part_id, parameter_id, value_text, value_num, value_bool)
+    VALUES (p_part_id, v_param_id, v_val_text, v_val_num, v_val_bool)
+    ON CONFLICT (part_id, parameter_id) DO UPDATE SET
+      value_text = EXCLUDED.value_text,
+      value_num = EXCLUDED.value_num,
+      value_bool = EXCLUDED.value_bool,
+      updated_at = now();
+
+    v_kept_ids := array_append(v_kept_ids, v_param_id);
+  END LOOP;
+
+  IF p_replace THEN
+    DELETE FROM inventory.part_parameters
+    WHERE part_id = p_part_id
+      AND NOT (parameter_id = ANY(v_kept_ids));
+  END IF;
+
+  SELECT COALESCE(
+    jsonb_agg(row_to_json(t) ORDER BY t.is_orphaned ASC, t.sort_order ASC, t.key ASC),
+    '[]'::jsonb
+  )
+  INTO v_result
+  FROM inventory.v_part_effective_parameters t
+  WHERE t.part_id = p_part_id;
+
+  RETURN jsonb_build_object(
+    'part_id', p_part_id,
+    'part_code', v_part_code,
+    'parameters', v_result
+  );
 END;
 $$;

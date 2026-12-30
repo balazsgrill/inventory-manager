@@ -17,6 +17,7 @@ func New(c *client.Client) *mcp.Server {
 
 	registerDiscoveryTools(s, c)
 	registerCatalogTools(s, c)
+	registerParameterTools(s, c)
 	registerStockTools(s, c)
 	registerBomTools(s, c)
 	registerSupplyTools(s, c)
