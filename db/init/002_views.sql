@@ -225,7 +225,8 @@ SELECT
   COALESCE(ds.locations, '[]'::jsonb) AS locations,
   p.created_at,
   p.updated_at,
-  COALESCE(pm.parameters, '{}'::jsonb) AS parameters
+  COALESCE(pm.parameters, '{}'::jsonb) AS parameters,
+  img.image_url
 FROM inventory.parts p
 LEFT JOIN inventory.v_categories_tree ct ON ct.id = p.category_id
 LEFT JOIN direct_stock ds ON ds.part_id = p.id
@@ -243,13 +244,28 @@ LEFT JOIN (
         'value_bool', pp.value_bool,
         'unit', cp.unit,
         'name', cp.name,
-        'data_type', cp.data_type
-      ) ORDER BY cp.sort_order ASC, cp.key ASC
+        'data_type', cp.data_type,
+        'defined_depth', defc.depth,
+        'sort_order', cp.sort_order
+      ) ORDER BY defc.depth DESC, cp.sort_order ASC, cp.key ASC
     ) AS parameters
   FROM inventory.part_parameters pp
   JOIN inventory.category_parameters cp ON cp.id = pp.parameter_id
+  JOIN inventory.v_categories_tree defc ON defc.id = cp.category_id
   GROUP BY pp.part_id
-) pm ON pm.part_id = p.id;
+) pm ON pm.part_id = p.id
+LEFT JOIN (
+  SELECT DISTINCT ON (pl.part_id)
+    pl.part_id,
+    pl.url AS image_url
+  FROM inventory.part_links pl
+  WHERE pl.link_type = 'image'
+     OR pl.url ~* '\.(png|jpe?g|webp|gif|svg|avif)(\?.*)?$'
+  ORDER BY
+    pl.part_id,
+    (pl.link_type = 'image') DESC,
+    pl.created_at ASC
+) img ON img.part_id = p.id;
 
 -- 5. Stock by location with ancestor_ids for subtree filtering
 CREATE OR REPLACE VIEW inventory.v_stock_by_location AS

@@ -381,7 +381,25 @@ BEGIN
   WHERE part_id = v_r1k AND parameter_id = v_p_val;
   ASSERT v_is_orph = true, 'Expected moved parameter to show as is_orphaned=true in v_part_effective_parameters';
 
-  RAISE NOTICE 'PASS: category parameters, inheritance, typing, validation, search, and orphan preservation';
+  -- Check defined_depth metadata and image_url resolution on v_part_stock_summary
+  SELECT parameters INTO v_res FROM inventory.v_part_stock_summary WHERE id = v_r1k;
+  ASSERT (v_res->'resistance'->>'defined_depth')::integer = 2,
+    format('Expected defined_depth=2 for resistance, got %s', v_res->'resistance');
+
+  INSERT INTO inventory.part_links (part_id, link_type, title, url)
+  VALUES (v_r1k, 'external', 'Auto photo', 'https://example.com/resistor.png');
+  INSERT INTO inventory.part_links (part_id, link_type, title, url)
+  VALUES (v_r1k, 'image', 'Explicit image', 'https://example.com/media/12345');
+
+  PERFORM 1 FROM inventory.v_part_stock_summary
+  WHERE id = v_r1k AND image_url = 'https://example.com/media/12345';
+  ASSERT FOUND, 'Expected explicit link_type=image URL to win in v_part_stock_summary.image_url';
+
+  PERFORM 1 FROM inventory.v_part_stock_summary
+  WHERE id = v_srd AND image_url IS NULL;
+  ASSERT FOUND, 'Expected NULL image_url when part has no image links';
+
+  RAISE NOTICE 'PASS: category parameters, inheritance, typing, validation, search, orphan preservation, and image_url';
 END $$;
 
 ROLLBACK;

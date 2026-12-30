@@ -122,6 +122,7 @@ type PartSummary struct {
 	ReplacementCount int               `json:"replacement_count"`
 	Locations        []PartLocationQty `json:"locations"`
 	Parameters       map[string]any    `json:"parameters,omitempty"`
+	ImageURL         *string           `json:"image_url,omitempty"`
 	MatchScore       *float64          `json:"match_score,omitempty"`
 }
 

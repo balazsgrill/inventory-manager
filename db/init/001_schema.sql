@@ -188,7 +188,7 @@ CREATE TABLE inventory.part_links (
   part_id uuid NOT NULL REFERENCES inventory.parts(id) ON DELETE CASCADE,
   supplier_id uuid REFERENCES inventory.suppliers(id) ON DELETE SET NULL,
   link_type text NOT NULL DEFAULT 'external' CHECK (link_type IN (
-    'supplier', 'datasheet', 'product_page', 'schematic', 'cad', 'documentation', 'external'
+    'supplier', 'datasheet', 'product_page', 'schematic', 'cad', 'documentation', 'image', 'external'
   )),
   title text NOT NULL DEFAULT '',
   url text NOT NULL CHECK (btrim(url) <> ''),

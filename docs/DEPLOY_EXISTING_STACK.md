@@ -237,6 +237,10 @@ To upgrade an existing v1 `inventory` schema with **category parameters & part p
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
   -v pgrst_role=your_pgrst_role \
   -f db/migrations/002_parameters.sql
+
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
+  -v pgrst_role=your_pgrst_role \
+  -f db/migrations/003_part_images.sql
 ```
 
 The migration is transactional and fully idempotent (`CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE VIEW` appending new columns at the end only), grants access to the new tables/views/function on `pgrst_role` when supplied, and emits `NOTIFY pgrst, 'reload schema';`. Moving a part to a different category also preserves its existing `part_parameters` rows (`is_orphaned = true` in `v_part_effective_parameters`).

@@ -352,7 +352,7 @@ func registerCatalogTools(s *mcp.Server, c *client.Client) {
 		Action       string   `json:"action" jsonschema:"'add' or 'remove'."`
 		Part         string   `json:"part,omitempty" jsonschema:"Part UUID, code, or name (required for 'add')."`
 		LinkID       string   `json:"link_id,omitempty" jsonschema:"Link UUID (required for 'remove')."`
-		LinkType     string   `json:"link_type,omitempty" jsonschema:"supplier, datasheet, product_page, schematic, cad, documentation, or external (default 'external')."`
+		LinkType     string   `json:"link_type,omitempty" jsonschema:"supplier, datasheet, product_page, schematic, cad, documentation, image, or external (default 'external')."`
 		URL          string   `json:"url,omitempty"`
 		Title        string   `json:"title,omitempty"`
 		Supplier     string   `json:"supplier,omitempty" jsonschema:"Supplier UUID, code, or name."`

@@ -29,6 +29,8 @@ import {
 } from "../lib/postgrest";
 import { StockActionModal } from "../components/StockActionModal";
 import { BuildModal } from "../components/BuildModal";
+import { Modal } from "../components/Modal";
+import { getPartImageUrl } from "../lib/partDisplay";
 
 export function PartDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -50,6 +52,8 @@ export function PartDetailPage() {
   const [error, setError] = useState("");
   const [stockModal, setStockModal] = useState<{ open: boolean; locId?: string; mode?: "receive" | "consume" | "adjust" | "move" }>({ open: false });
   const [buildOpen, setBuildOpen] = useState(false);
+  const [imgBroken, setImgBroken] = useState(false);
+  const [imgOpen, setImgOpen] = useState(false);
 
   // Quick-add forms
   const [newBomPart, setNewBomPart] = useState("");
@@ -94,6 +98,7 @@ export function PartDetailPage() {
         draft[ep.key] = ep.value_text ?? "";
       }
       setParamDraft(draft);
+      setImgBroken(false);
 
       if (b.length > 0) {
         const ready = await api.checkBuildAvailability(id, 1, true);
@@ -187,34 +192,54 @@ export function PartDetailPage() {
     );
   }
 
+  const heroImg = getPartImageUrl(part, links);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <Link to="/parts" className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-teal-700 mb-2">
-            <ArrowLeft className="h-3.5 w-3.5" /> Parts Catalog
-          </Link>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-2xl font-bold font-mono">{part.code}</h1>
-            {part.is_composite && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 dark:bg-indigo-950 px-2.5 py-0.5 text-xs font-medium text-indigo-700 dark:text-indigo-300">
-                <Layers className="h-3 w-3" /> Composite
-              </span>
-            )}
-            {part.is_low_stock && (
-              <span className="rounded-full bg-amber-100 dark:bg-amber-950 px-2.5 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300">
-                Low Stock
-              </span>
-            )}
-          </div>
-          <p className="text-base text-slate-700 dark:text-slate-300 mt-0.5">{part.name}</p>
-          <div className="flex flex-wrap items-center gap-2 mt-2 text-xs text-slate-500">
-            <span>{part.category_path || "Uncategorized"}</span>
-            {part.tags?.map((t) => (
-              <span key={t} className="rounded bg-slate-200 dark:bg-slate-800 px-1.5 py-0.5 font-mono">
-                #{t}
-              </span>
-            ))}
+        <div className="flex items-start gap-4 min-w-0">
+          {heroImg && !imgBroken && (
+            <button
+              type="button"
+              onClick={() => setImgOpen(true)}
+              className="shrink-0 h-20 w-20 sm:h-24 sm:w-24 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden hover:ring-2 hover:ring-teal-600/50 transition"
+              title="Enlarge image"
+            >
+              <img
+                src={heroImg}
+                alt={part.name}
+                referrerPolicy="no-referrer"
+                onError={() => setImgBroken(true)}
+                className="h-full w-full object-contain p-1"
+              />
+            </button>
+          )}
+          <div className="min-w-0">
+            <Link to="/parts" className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-teal-700 mb-2">
+              <ArrowLeft className="h-3.5 w-3.5" /> Parts Catalog
+            </Link>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-2xl font-bold font-mono">{part.code}</h1>
+              {part.is_composite && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 dark:bg-indigo-950 px-2.5 py-0.5 text-xs font-medium text-indigo-700 dark:text-indigo-300">
+                  <Layers className="h-3 w-3" /> Composite
+                </span>
+              )}
+              {part.is_low_stock && (
+                <span className="rounded-full bg-amber-100 dark:bg-amber-950 px-2.5 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300">
+                  Low Stock
+                </span>
+              )}
+            </div>
+            <p className="text-base text-slate-700 dark:text-slate-300 mt-0.5">{part.name}</p>
+            <div className="flex flex-wrap items-center gap-2 mt-2 text-xs text-slate-500">
+              <span>{part.category_path || "Uncategorized"}</span>
+              {part.tags?.map((t) => (
+                <span key={t} className="rounded bg-slate-200 dark:bg-slate-800 px-1.5 py-0.5 font-mono">
+                  #{t}
+                </span>
+              ))}
+            </div>
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -631,6 +656,7 @@ export function PartDetailPage() {
         <form onSubmit={addLink} className="border-t border-slate-200 dark:border-slate-800 p-4 grid grid-cols-1 sm:grid-cols-6 gap-2 bg-slate-50/50 dark:bg-slate-950/30">
           <select value={newLinkType} onChange={(e) => setNewLinkType(e.target.value)} className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1.5 text-xs">
             <option value="supplier">Supplier</option>
+            <option value="image">Image</option>
             <option value="datasheet">Datasheet</option>
             <option value="product_page">Product Page</option>
             <option value="documentation">Docs</option>
@@ -697,6 +723,26 @@ export function PartDetailPage() {
         locations={locations}
         defaultPartId={part.id}
       />
+      <Modal
+        open={imgOpen && !!heroImg}
+        title={`${part.code} — ${part.name}`}
+        onClose={() => setImgOpen(false)}
+        maxWidth="max-w-3xl"
+      >
+        {heroImg && (
+          <div className="flex flex-col items-center gap-3">
+            <img
+              src={heroImg}
+              alt={part.name}
+              referrerPolicy="no-referrer"
+              className="max-h-[70vh] w-auto rounded-lg object-contain bg-slate-50 dark:bg-slate-950"
+            />
+            <a href={heroImg} target="_blank" rel="noreferrer" className="text-xs text-teal-700 dark:text-teal-400 hover:underline truncate max-w-full">
+              {heroImg}
+            </a>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

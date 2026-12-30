@@ -114,8 +114,11 @@ export interface PartSummary {
       unit: string;
       name: string;
       data_type: string;
+      defined_depth?: number;
+      sort_order?: number;
     }
   >;
+  image_url?: string | null;
   created_at: string;
   updated_at: string;
   match_score?: number;
