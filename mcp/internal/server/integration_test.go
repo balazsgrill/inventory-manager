@@ -100,6 +100,31 @@ func TestStreamableHTTPIntegration(t *testing.T) {
 		t.Fatalf("expected 401 from /mcp without token, got %d", unauthResp.StatusCode)
 	}
 
+	// 2b. Verify initialize works on /mcp, /mcp/, and / while unknown paths stay 404
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"path-test","version":"1.0"}}}`
+	for _, p := range []string{"/mcp", "/mcp/", "/"} {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+p, strings.NewReader(initBody))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+authToken)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s failed: %v", p, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 from POST %s, got %d", p, resp.StatusCode)
+		}
+	}
+	wkResp, err := http.Get(ts.URL + "/.well-known/oauth-protected-resource")
+	if err != nil {
+		t.Fatalf("GET /.well-known/oauth-protected-resource failed: %v", err)
+	}
+	wkResp.Body.Close()
+	if wkResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 from /.well-known/oauth-protected-resource, got %d", wkResp.StatusCode)
+	}
+
 	// 3. Connect official MCP Go client over Streamable HTTP with bearer token
 	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "inventory-test-client", Version: "1.0.0"}, nil)
 	session, err := mcpClient.Connect(ctx, &mcp.StreamableClientTransport{
